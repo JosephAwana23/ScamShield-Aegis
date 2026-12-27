@@ -1,0 +1,15 @@
+# ScamShield-Aegis Dependencies
+# The CLI (cli.py) and unit tests (test_shield.py) run with zero external dependencies
+# using the Python standard library only.
+
+# Recommended for reliable cross-platform HTTPS certificate verification
+certifi>=2024.8.30
+
+# Optional: Desktop GUI (app_gui.py)
+customtkinter>=5.2.2
+
+# Optional: Offline QR code ("quishing") decoding (media_scanner.py)
+opencv-python-headless>=4.10.0.84
+
+# Optional: Mobile & Cross-Platform App (mobile_app.py)
+flet>=1.0.0

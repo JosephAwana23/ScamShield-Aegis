@@ -1,0 +1,19 @@
+# Secrets & local forensic artifacts
+.env
+scan_evidence.jsonl
+*.jsonl
+scamshield_report_*.md
+
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Flet / mobile packaging artifacts
+build/
+dist/
+*.apk
+*.aab
+*.ipa

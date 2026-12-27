@@ -1,0 +1,435 @@
+"""ScamShield-Aegis Mobile App (Flet 1.0 — Android & iOS Ready).
+
+Designed for everyday, non-technical users with plain English labels,
+traffic-light safety cards, screenshot/QR scanning, and one-tap FTC/IC3
+incident report saving. Reuses the shared ScamShield-Aegis Python core.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import flet as ft
+
+from ai_explainer import explain_with_ai, identify_likely_cause, load_dotenv_file
+from evidence_log import DEFAULT_LOG_PATH, append_evidence
+from media_scanner import scan_image
+from report_exporter import build_incident_report, default_report_filename, save_incident_report
+from scam_analyzer import analyze_message
+from url_scanner import defang_url
+
+
+BG_DARK = "#0F172A"
+CARD_BG = "#1E293B"
+INPUT_BG = "#0B1220"
+TEXT_MAIN = "#F8FAFC"
+TEXT_MUTED = "#94A3B8"
+ACCENT_BLUE = "#38BDF8"
+
+COLOR_LOW = "#16A34A"
+COLOR_CAUTION = "#D97706"
+COLOR_HIGH = "#DC2626"
+
+PLAIN_VERDICT = {
+    "High Risk": ("Likely a Scam", "Do NOT tap links, reply, or send money.", COLOR_HIGH, ft.Icons.GPP_BAD_ROUNDED),
+    "Caution": ("Be Careful", "Pause and check directly with the real company first.", COLOR_CAUTION, ft.Icons.WARNING_AMBER_ROUNDED),
+    "Low Risk": ("Looks Safe", "No common scam warning signs were found.", COLOR_LOW, ft.Icons.VERIFIED_USER_ROUNDED),
+}
+
+
+async def main(page: ft.Page) -> None:
+    load_dotenv_file()
+
+    page.title = "ScamShield"
+    page.theme_mode = ft.ThemeMode.DARK
+    page.bgcolor = BG_DARK
+    page.padding = 18
+    page.scroll = ft.ScrollMode.AUTO
+
+    # Keep a phone-sized window when previewing on Windows desktop
+    page.window.width = 430
+    page.window.height = 840
+
+    # Flet 1.0 FilePicker service
+    file_picker = ft.FilePicker()
+    page.services.append(file_picker)
+    state = {"last_report_md": ""}
+
+    # Input controls
+    input_field = ft.TextField(
+        label="Paste a suspicious text, email, or link",
+        hint_text="Example: 'USPS parcel held...' or paste a web link here",
+        multiline=True,
+        min_lines=4,
+        max_lines=7,
+        bgcolor=INPUT_BG,
+        color=TEXT_MAIN,
+        border={
+            ft.ControlState.DEFAULT: ft.OutlineInputBorder(
+                border_radius=12,
+                side=ft.BorderSide(color="#334155"),
+            ),
+            ft.ControlState.FOCUSED: ft.OutlineInputBorder(
+                border_radius=12,
+                side=ft.BorderSide(width=2, color=ACCENT_BLUE),
+            ),
+        },
+    )
+
+    live_switch = ft.Switch(
+        label="Check website safety online",
+        value=True,
+        active_color=ACCENT_BLUE,
+    )
+    ai_switch = ft.Switch(
+        label="Simple plain-English summary",
+        value=True,
+        active_color=ACCENT_BLUE,
+    )
+
+    loading_text = ft.Text("Checking for scam warning signs...", color=TEXT_MUTED, size=14)
+    loading_row = ft.Row(
+        controls=[
+            ft.ProgressRing(width=20, height=20, stroke_width=3, color=ACCENT_BLUE),
+            loading_text,
+        ],
+        visible=False,
+        alignment=ft.MainAxisAlignment.CENTER,
+    )
+
+    # Result UI elements
+    verdict_icon = ft.Icon(ft.Icons.SHIELD_OUTLINED, color=ACCENT_BLUE, size=34)
+    verdict_heading = ft.Text("Ready to Check", size=22, weight=ft.FontWeight.BOLD, color=TEXT_MAIN)
+    verdict_tagline = ft.Text(
+        "Paste any message or pick a screenshot below. Links are never opened.",
+        size=13,
+        color=TEXT_MUTED,
+    )
+    score_bar = ft.ProgressBar(value=0, color=ACCENT_BLUE, bgcolor="#334155", height=8)
+    cause_badge = ft.Text("", size=14, weight=ft.FontWeight.W_600, color=ACCENT_BLUE)
+    summary_text = ft.Text("", size=14, color=TEXT_MAIN)
+
+    reasons_col = ft.Column(spacing=6)
+    steps_col = ft.Column(spacing=6)
+    tech_text = ft.Text(
+        "No technical details yet.",
+        size=12,
+        color=TEXT_MUTED,
+        selectable=True,
+    )
+
+    verdict_card = ft.Container(
+        bgcolor=CARD_BG,
+        border=ft.Border.all(2, "#334155"),
+        border_radius=14,
+        padding=16,
+        content=ft.Column(
+            spacing=10,
+            controls=[
+                ft.Row(
+                    spacing=12,
+                    controls=[
+                        verdict_icon,
+                        ft.Column(spacing=2, expand=True, controls=[verdict_heading, verdict_tagline]),
+                    ],
+                ),
+                score_bar,
+                cause_badge,
+                summary_text,
+            ],
+        ),
+    )
+
+    details_card = ft.Container(
+        bgcolor=CARD_BG,
+        border_radius=14,
+        padding=16,
+        visible=False,
+        content=ft.Column(
+            spacing=12,
+            controls=[
+                ft.Text("Why We Warned You", size=15, weight=ft.FontWeight.BOLD, color=ACCENT_BLUE),
+                reasons_col,
+                ft.Divider(color="#334155"),
+                ft.Text("What To Do Next", size=15, weight=ft.FontWeight.BOLD, color=ACCENT_BLUE),
+                steps_col,
+                ft.Divider(color="#334155"),
+                ft.ExpansionTile(
+                    title=ft.Text("More Details (Optional — For Investigators)", size=13, color=TEXT_MUTED),
+                    collapsed_text_color=TEXT_MUTED,
+                    text_color=TEXT_MAIN,
+                    controls=[ft.Container(padding=8, content=tech_text)],
+                ),
+            ],
+        ),
+    )
+
+    save_report_btn = ft.Button(
+        content="Save Report for FTC / Bank",
+        icon=ft.Icons.DESCRIPTION_OUTLINED,
+        bgcolor="#334155",
+        color=TEXT_MAIN,
+        height=46,
+        disabled=True,
+    )
+    status_note = ft.Text("", size=12, color=TEXT_MUTED, expand=True)
+
+    def _set_busy(busy: bool, msg: str = "Checking for scam warning signs...") -> None:
+        loading_text.value = msg
+        loading_row.visible = busy
+        check_btn.disabled = busy
+        photo_btn.disabled = busy
+        page.update()
+
+    def _render_scan(
+        *,
+        raw_input: str,
+        res,
+        summary: str,
+        ai_src: str,
+        logged_hash: str,
+        extra_tech: list[str] | None = None,
+        qr_payloads: list[str] | None = None,
+        image_meta: dict[str, object] | None = None,
+    ) -> None:
+        title, tagline, color, icon_name = PLAIN_VERDICT.get(
+            res.verdict, ("Check Complete", "", ACCENT_BLUE, ft.Icons.INFO_OUTLINE)
+        )
+        cause = identify_likely_cause(res.technical_flags, res.verdict)
+
+        verdict_icon.icon = icon_name
+        verdict_icon.color = color
+        verdict_heading.value = f"{title} ({res.score}/100)"
+        verdict_heading.color = color
+        verdict_tagline.value = tagline
+        verdict_card.border = ft.Border.all(2, color)
+        score_bar.value = max(0.04, res.score / 100.0)
+        score_bar.color = color
+
+        cause_badge.value = f"What this looks like: {cause}"
+        summary_text.value = summary
+
+        reasons_col.controls = [
+            ft.Text(f"• {r}", size=13, color=TEXT_MAIN) for r in res.reasons
+        ]
+        steps_col.controls = [
+            ft.Text(f"✓ {s}", size=13, color=TEXT_MAIN) for s in res.next_steps
+        ]
+
+        tech_lines = list(extra_tech or [])
+        tech_lines.append(f"Summary Source: {ai_src}")
+        if res.technical_flags:
+            tech_lines.append("Flags: " + ", ".join(res.technical_flags))
+        for u in res.extracted_urls:
+            tech_lines.append(f"Safe Link: {defang_url(u)}")
+        for ur in res.url_results:
+            if ur.live_enrichment:
+                tech_lines.append(f"Online Check ({ur.defanged_url}):")
+                for k, v in ur.live_enrichment.items():
+                    tech_lines.append(f"  - {k}: {v}")
+        if logged_hash:
+            tech_lines.append(f"Evidence Log Hash: {logged_hash}")
+        tech_text.value = "\n".join(tech_lines)
+
+        state["last_report_md"] = build_incident_report(
+            raw_input=raw_input,
+            verdict=res.verdict,
+            verdict_label=res.verdict_label,
+            score=res.score,
+            reasons=res.reasons,
+            next_steps=res.next_steps,
+            technical_flags=res.technical_flags,
+            ai_summary=summary,
+            extracted_urls=res.extracted_urls,
+            extracted_emails=res.extracted_emails,
+            extracted_phones=res.extracted_phones,
+            qr_payloads_defanged=qr_payloads,
+            image_meta=image_meta,
+            evidence_entry_hash=logged_hash,
+            log_path=DEFAULT_LOG_PATH,
+        )
+        save_report_btn.disabled = False
+        details_card.visible = True
+        status_note.value = "Saved securely to your tamper-evident evidence log."
+        page.update()
+
+    async def on_check_text(_e: ft.ControlEvent) -> None:
+        text = (input_field.value or "").strip()
+        if not text:
+            status_note.value = "Paste a message or website link first."
+            page.update()
+            return
+
+        _set_busy(True, "Checking message and links safely...")
+        live = bool(live_switch.value)
+        provider = "auto" if ai_switch.value else "none"
+
+        def _work():
+            res = analyze_message(text, enable_live_urls=live)
+            summary, ai_src = explain_with_ai(
+                text, res.verdict, res.score, res.reasons, res.next_steps,
+                provider=provider, flags=res.technical_flags,
+            )
+            entry = append_evidence(
+                text, res.score, res.verdict, res.technical_flags,
+                [defang_url(u) for u in res.extracted_urls], DEFAULT_LOG_PATH,
+            )
+            return res, summary, ai_src, str(entry["entry_hash"])
+
+        try:
+            res, summary, ai_src, entry_hash = await asyncio.to_thread(_work)
+            _render_scan(raw_input=text, res=res, summary=summary, ai_src=ai_src, logged_hash=entry_hash)
+        except Exception as exc:
+            status_note.value = f"Could not finish scan: {exc}"
+        finally:
+            _set_busy(False)
+
+    async def on_scan_photo(_e: ft.ControlEvent) -> None:
+        files = await file_picker.pick_files(
+            dialog_title="Choose a Screenshot or QR Photo",
+            allow_multiple=False,
+            allowed_extensions=["png", "jpg", "jpeg", "webp", "gif", "bmp"],
+        )
+        if not files or not files[0].path:
+            return
+
+        chosen_path = files[0].path
+        _set_busy(True, "Reading screenshot / QR code safely...")
+        live = bool(live_switch.value)
+        provider = "auto" if ai_switch.value else "none"
+
+        def _work():
+            media_res = scan_image(chosen_path, enable_live=live, ocr_provider=provider)
+            res = media_res.analysis
+            summary, ai_src = explain_with_ai(
+                media_res.combined_input or Path(chosen_path).name,
+                res.verdict, res.score, res.reasons, res.next_steps,
+                provider=provider, flags=res.technical_flags,
+            )
+            defanged_all = list(
+                dict.fromkeys(media_res.qr_payloads_defanged + [defang_url(u) for u in res.extracted_urls])
+            )
+            raw_record = f"[IMAGE sha256:{media_res.image_sha256[:16]}] {media_res.combined_input}".strip()
+            entry = append_evidence(
+                raw_record, res.score, res.verdict, res.technical_flags, defanged_all, DEFAULT_LOG_PATH
+            )
+            return media_res, res, summary, ai_src, str(entry["entry_hash"])
+
+        try:
+            media_res, res, summary, ai_src, entry_hash = await asyncio.to_thread(_work)
+            extra = [
+                f"Image: {Path(media_res.image_path).name} ({media_res.mime_type})",
+                f"Image SHA-256: {media_res.image_sha256}",
+                f"QR Engine: {media_res.qr_engine}",
+                f"OCR Engine: {media_res.ocr_source}",
+            ]
+            for q in media_res.qr_payloads_defanged:
+                extra.append(f"Decoded QR (safe): {q}")
+            _render_scan(
+                raw_input=media_res.combined_input or Path(media_res.image_path).name,
+                res=res,
+                summary=summary,
+                ai_src=ai_src,
+                logged_hash=entry_hash,
+                extra_tech=extra,
+                qr_payloads=media_res.qr_payloads_defanged,
+                image_meta={
+                    "file_name": Path(media_res.image_path).name,
+                    "mime_type": media_res.mime_type,
+                    "image_sha256": media_res.image_sha256,
+                },
+            )
+        except Exception as exc:
+            status_note.value = f"Could not scan image: {exc}"
+        finally:
+            _set_busy(False)
+
+    async def on_save_report(_e: ft.ControlEvent) -> None:
+        if not state["last_report_md"]:
+            return
+        try:
+            dest = await file_picker.save_file(
+                dialog_title="Save Scam Report",
+                file_name=default_report_filename(),
+                allowed_extensions=["md", "txt"],
+            )
+            if dest:
+                saved = save_incident_report(state["last_report_md"], dest)
+                status_note.value = f"Report saved: {saved.name}"
+            else:
+                saved = save_incident_report(state["last_report_md"])
+                status_note.value = f"Report saved: {saved}"
+        except Exception:
+            saved = save_incident_report(state["last_report_md"])
+            status_note.value = f"Report saved: {saved}"
+        page.update()
+
+    def on_clear(_e: ft.ControlEvent) -> None:
+        input_field.value = ""
+        details_card.visible = False
+        save_report_btn.disabled = True
+        state["last_report_md"] = ""
+        verdict_icon.icon = ft.Icons.SHIELD_OUTLINED
+        verdict_icon.color = ACCENT_BLUE
+        verdict_heading.value = "Ready to Check"
+        verdict_heading.color = TEXT_MAIN
+        verdict_tagline.value = "Paste any message or pick a screenshot below. Links are never opened."
+        verdict_card.border = ft.Border.all(2, "#334155")
+        score_bar.value = 0
+        cause_badge.value = ""
+        summary_text.value = ""
+        status_note.value = ""
+        page.update()
+
+    check_btn = ft.Button(
+        content="Check This Message",
+        icon=ft.Icons.SHIELD_OUTLINED,
+        bgcolor="#0284C7",
+        color=TEXT_MAIN,
+        height=48,
+        on_click=on_check_text,
+    )
+    photo_btn = ft.Button(
+        content="Scan Screenshot or QR Photo",
+        icon=ft.Icons.PHOTO_CAMERA_OUTLINED,
+        bgcolor="#0F766E",
+        color=TEXT_MAIN,
+        height=48,
+        on_click=on_scan_photo,
+    )
+    clear_btn = ft.TextButton(content="Clear & Start Over", on_click=on_clear)
+    save_report_btn.on_click = on_save_report
+
+    page.add(
+        ft.Column(
+            spacing=14,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            controls=[
+                ft.Column(
+                    spacing=2,
+                    controls=[
+                        ft.Text("ScamShield", size=28, weight=ft.FontWeight.BOLD, color=TEXT_MAIN),
+                        ft.Text(
+                            "Check texts, links, and QR screenshots before you tap.",
+                            size=13,
+                            color=TEXT_MUTED,
+                        ),
+                    ],
+                ),
+                input_field,
+                ft.Column(spacing=2, controls=[live_switch, ai_switch]),
+                check_btn,
+                photo_btn,
+                loading_row,
+                verdict_card,
+                details_card,
+                save_report_btn,
+                ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[status_note, clear_btn]),
+            ],
+        )
+    )
+
+
+if __name__ == "__main__":
+    ft.run(main)
