@@ -126,7 +126,7 @@ def scan_image_via_relay(
             "use_ai": use_ai,
         },
         app_token=app_token,
-        timeout=45.0,
+        timeout=75.0
     )
 
     url_objs = [
