@@ -45,4 +45,5 @@ exclude = [
     "__pycache__",
     ".venv",
     "venv",
+    "*.apk",
 ]

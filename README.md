@@ -1,113 +1,69 @@
 # ScamShield-Aegis
 
-**Plain-English scam, phishing, screenshot, and QR code ("quishing") safety checker** built to protect everyday people, families, and job seekers—without ever opening or executing suspicious links.
+**Everyday scam, phishing, and QR-code ("quishing") defense for Android and desktop—built with privacy-first threat intelligence, OWASP LLM01 prompt-injection protection, and tamper-evident SHA-256 forensic logging.**
 
-ScamShield-Aegis shares one pure-Python defensive core across a **zero-dependency CLI**, a **CustomTkinter desktop GUI**, and a **Flet mobile app** (Android & iOS ready).
-
----
-
-## Key Features
-
-- **Offline-First Scam & Impersonation Engine (`scam_analyzer.py`)**
-  - Detects urgent/fear lures, gift card & crypto fraud, OTP/passcode theft, fake recruiters, IRS/government impersonation, package delivery texts, unpaid toll/DMV smishing, and wrong-number crypto openers.
-  - Catches Unicode filter-evasion tricks (zero-width invisible characters, Cyrillic/Greek homoglyphs, Zalgo diacritics).
-  - Audits pasted raw email headers for `From` vs. `Reply-To` mismatches, display-name brand spoofing, and failed `SPF` / `DKIM` / `DMARC` authentication results.
-- **Zero-Click URL & Redirect Inspector (`url_scanner.py`)**
-  - Detects typosquatting, brand subdomain spoofing, punycode/IDN homographs, `@`-userinfo tricks, raw/obfuscated IP hosts, suspicious TLDs, URL shorteners, and double-extension malware downloads.
-  - Runs parallel passive live enrichment with a 10-minute in-memory TTL cache: DNS resolution, HTTPS/TLS certificate verification & expiry scoring, SSRF-guarded `HEAD` redirect-chain tracing with final-hop scanning, zero-key **RDAP domain age** checks, and optional **VirusTotal**, **Google Safe Browsing**, **URLhaus**, and **AbuseIPDB** hooks.
-- **Safe Screenshot & QR Code Scanner (`media_scanner.py`)**
-  - Validates image magic bytes, hashes files with SHA-256, decodes QR codes locally via OpenCV (`opencv-python-headless`) or `pyzbar`, and extracts text from screenshots via optional Gemini Vision REST OCR.
-  - Flags QR phishing (`QUISHING_QR_LINK`) and risky direct-action QR schemes (`bitcoin:`, `upi:`, `smsto:`, `tel:`) while defanging every decoded link immediately.
-- **Privacy-First AI Summaries & Forensic Evidence (`ai_explainer.py`, `evidence_log.py`, `report_exporter.py`)**
-  - Automatically redacts SSNs, payment card numbers, email addresses, phone numbers, and labeled OTP codes before calling Gemini/Ollama or writing logs.
-  - Logs every scan to a SHA-256 hash-chained `scan_evidence.jsonl` file (`--verify-log` detects any tampering).
-  - Exports plain-English **FTC (`reportfraud.ftc.gov`) / FBI IC3 (`ic3.gov`)** incident reports with defanged URLs, redacted evidence, SHA-256 hashes, and a filing checklist.
+ScamShield-Aegis lets anyone inspect suspicious texts, emails, links, screenshots, and real-world QR codes **without ever opening a malicious link**.
 
 ---
 
-## Quick Start
+## Download for Android (Zero Setup)
 
-### 1. Zero-Dependency CLI
-Works immediately on Python 3.10+ with no `pip install` required:
+1. Go to the **[Latest Release (v1.3.0)](https://github.com/JosephAwana23/ScamShield-Aegis/releases/latest)** and download **`ScamShield-Aegis-v1.3.0-android.apk`**.
+2. Verify the download against the **SHA-256 checksum** listed in the release notes.
+3. Open the APK on your Android phone to install (allow **Install unknown apps** if prompted; if Play Protect warns about an unrecognized GitHub build, tap **More details → Install anyway**).
+4. Open **ScamShield**—**Cloud Shield** is active automatically with zero API key setup required.
 
-```bash
-# Interactive mode (paste any message or URL)
-python cli.py
-
-# Direct message or bare domain scan
-python cli.py "example.com"
-python cli.py "FasTrak Final Notice: Unpaid toll overdue. Pay at fastrak-pay-toll.xyz/billing"
-
-# Scan a screenshot or QR code safely without opening links
-python cli.py --image path/to/screenshot.png
-
-# Export an FTC / IC3 incident report (.md)
-python cli.py "Suspicious text here" --export-report
-
-# Stay 100% offline (no DNS, RDAP, threat intel, or cloud AI)
-python cli.py "[https://paypal.com.account-verify.xyz/login](https://paypal.com.account-verify.xyz/login)" --offline --ai none
-
-# Verify tamper-evident SHA-256 evidence log
-python cli.py --verify-log
-```
-
-### 2. Desktop GUI & Mobile App
-Install optional packages for the desktop UI, offline QR decoding, and mobile app:
-
-```bash
-pip install -r requirements.txt
-
-# Launch Desktop GUI (CustomTkinter)
-python app_gui.py
-
-# Launch Mobile App Preview (Flet 1.0)
-python mobile_app.py
-```
-
-### 3. Optional API Keys (`.env`)
-Copy `.env.example` to `.env` and add any keys you want to enable (all keys are optional—offline heuristics, DNS, TLS, redirects, and RDAP work without keys):
-
-- `GEMINI_API_KEY` — Plain-English AI summaries & screenshot OCR
-- `VIRUSTOTAL_API_KEY` — URL & domain/IP reputation lookups
-- `GOOGLE_SAFE_BROWSING_API_KEY` — Malware & social engineering lookups
-- `URLHAUS_AUTH_KEY` — Active malware URL database lookups
-- `ABUSEIPDB_API_KEY` — Host IP abuse confidence scoring
+> **First-scan note:** The free Cloud Shield relay sleeps during idle periods, so the very first scan may take ~30–50 seconds to wake up. Subsequent scans finish in seconds, and built-in offline protection works immediately even without internet access.
 
 ---
 
-## Packaging the Phone App
+## Key Capabilities
 
-Package `mobile_app.py` into a standalone Android `.apk` (for sideloading or GitHub Releases) or `.aab` (for Google Play) using Flet:
+### Zero-Setup Cloud Shield Relay (Mobile)
+* **Live threat intelligence out of the box:** Checks extracted links against **VirusTotal**, **Google Safe Browsing**, **URLhaus**, **AbuseIPDB**, DNS, redirect chains, TLS certificates, and RDAP domain age.
+* **Plain-English AI summaries:** Translates technical security flags into 3–4 calm, jargon-free sentences with a clear likely cause and #1 safest next step.
+* **Zero secrets in the APK:** API keys live strictly in encrypted server environment variables (`relay_server.py`), protected by build-time app token authentication (`RELAY_APP_TOKEN`), per-IP sliding-window rate limits (15/hour, 40/day), strict payload caps (8 KB text / 5 MB image), and zero disk retention for uploaded images.
+* **Privacy-first redaction:** SSNs, payment card numbers, email addresses, phone numbers, and labeled OTPs are redacted **on-device** before anything reaches the relay. Power users can also add personal keys privately on-device via **Settings (gear icon)** for direct mode.
 
-```bash
-flet build apk
-```
+### Live Camera QR & Screenshot Scanner
+* **Scan physical QR codes safely:** Point your phone's rear camera at QR codes on parking meters, flyers, packages, or printed notices using **Scan QR / Notice with Camera**. Links are decoded, defanged (`hxxps://example[.]com`), and inspected without opening a browser.
+* **Gallery screenshot support:** Use **Pick Saved Screenshot / Photo** to inspect saved texts, emails, or QR photos via **OpenCV** QR decoding + **Gemini Vision OCR**.
+* **Minimal permissions:** Requests only Android `CAMERA` permission—no microphone access required.
 
-The same codebase supports iOS packaging via `flet build ipa` on macOS.
+### OWASP LLM01 / MITRE ATLAS AML.T0051 Prompt-Injection Blocker
+* **Stage 1 circuit breaker:** Detects direct and indirect prompt-injection attempts (instruction override, prompt extraction, role hijacking, filter bypass, data exfiltration, unauthorized transfer, and verdict tampering) in both pasted text and OCR-extracted images.
+* **Anti-evasion normalization:** Normalizes Unicode (`NFKC`), strips zero-width bypass characters, collapses dotted obfuscation, and decodes leetspeak (e.g., `1gn0r3`, `pr3vi0u$`) before rule matching.
+* **Zero LLM exposure on attacks:** Blocked prompts short-circuit before calling Gemini or Ollama (spending zero API quota), escalate the risk score, and log `PROMPT_INJECTION_ATTEMPT` + matched rule tags to the evidence chain.
+* **Hardened AI guardrails:** Untrusted text is isolated inside `<untrusted_message>` boundaries, and an output guardrail blocks unsafe advice (such as recommending a native phone camera for suspicious QR codes).
+
+### Forensic Logging & Incident Reporting
+* **Tamper-evident SHA-256 chain:** Every scan appends a hash-chained record to `scan_evidence.jsonl` so investigators can verify log integrity.
+* **One-tap FTC / Bank reports:** Export structured Markdown incident reports with defanged indicators, threat-intel findings, and log hashes directly to Android **Downloads** or desktop storage.
 
 ---
 
-## Running Tests
-
-The unit test suite runs 100% offline with Python's standard library:
-
-```bash
-python -m unittest test_shield.py -v
-```
-
----
-
-## Project Layout
+## Suite Components
 
 | File | Purpose |
 | :--- | :--- |
-| `url_scanner.py` | Offline URL phishing engine + parallel live enrichment (DNS, TLS, redirects, RDAP, TI feeds) |
-| `scam_analyzer.py` | Message scam rules, Unicode obfuscation inspection, and raw email header auditing |
-| `media_scanner.py` | Safe screenshot OCR and offline QR code ("quishing") inspection |
-| `ai_explainer.py` | PII redactor, cause matcher, and pure-stdlib Gemini / Ollama REST explainer |
-| `evidence_log.py` | SHA-256 hash-chained local audit log and integrity verifier |
-| `report_exporter.py` | Privacy-safe Markdown FTC / FBI IC3 incident report generator |
-| `cli.py` | Zero-dependency command-line interface |
-| `app_gui.py` | CustomTkinter desktop interface |
-| `mobile_app.py` | Plain-English Flet 1.0 mobile app |
-| `test_shield.py` | Offline automated `unittest` suite |
+| `mobile_app.py` | Flet 1.0+ Android/iOS mobile app with Cloud Shield, live camera QR capture, and native Downloads export |
+| `app_gui.py` | Windows/Desktop CustomTkinter GUI |
+| `cli.py` | Zero-dependency command-line scanner |
+| `scam_analyzer.py` | Offline phishing heuristic engine, URL/email/phone extraction, and risk scoring |
+| `url_scanner.py` | Defanging, redirect tracing, TLS/RDAP checks, and live VirusTotal / GSB / URLhaus / AbuseIPDB enrichment |
+| `media_scanner.py` | OpenCV QR decoding + Gemini Vision OCR pipeline with SHA-256 image hashing |
+| `ai_explainer.py` | On-device PII redaction, OWASP LLM01 Stage 1 blocker, safety guardrails, and Gemini/Ollama REST client |
+| `relay_server.py` | FastAPI privacy relay server (`Dockerfile` + `requirements-server.txt` included for Render/Docker deploy) |
+| `relay_client.py` | Pure-stdlib HTTPS relay client with automatic offline fallback |
+| `evidence_log.py` | Hash-chained SHA-256 forensic logger (`scan_evidence.jsonl`) |
+| `report_exporter.py` | FTC / IC3 / bank-ready Markdown incident report generator |
+
+---
+
+## Quick Start (Desktop & Self-Hosting)
+
+### 1. Clone & Run Desktop CLI / GUI
+```powershell
+git clone [https://github.com/JosephAwana23/ScamShield-Aegis.git](https://github.com/JosephAwana23/ScamShield-Aegis.git)
+cd ScamShield-Aegis
+python cli.py "USPS: Your package is on hold. Confirm at [http://usps-redeliver-now.xyz](http://usps-redeliver-now.xyz)"
