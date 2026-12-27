@@ -79,6 +79,8 @@ INJECTION_RULES = {
 # Maps technical flags to human-friendly root causes
 ("PROMPT_INJECTION_ATTEMPT", "AI Manipulation / Prompt Injection Attempt (OWASP LLM01)"),
 CAUSE_MAP = [
+    ("PROMPT_INJECTION_ATTEMPT", "AI Manipulation / Prompt Injection Attempt (OWASP LLM01)"),
+    ("GSB_FLAGGED", "Known Unsafe Website (Google Safe Browsing)"),
     ("GSB_FLAGGED", "Known Unsafe Website (Google Safe Browsing)"),
     ("URLHAUS_LISTED", "Known Malware Link (URLhaus)"),
     ("VT_MALICIOUS", "Known Malicious / Phishing Link (VirusTotal)"),
