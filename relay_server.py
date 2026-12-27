@@ -21,7 +21,7 @@ import time
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
-
+from fastapi import Response
 from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -103,6 +103,15 @@ class ImageScanRequest(BaseModel):
     image_b64: str = Field(..., max_length=7_500_000)
     enable_live: bool = True
     use_ai: bool = True
+
+
+@app.get("/")
+def root() -> Dict[str, str]:
+    return {"service": "ScamShield-Aegis Relay", "status": "ok", "health": "/health"}
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> Response:
+    return Response(status_code=204)
 
 
 @app.get("/health")
