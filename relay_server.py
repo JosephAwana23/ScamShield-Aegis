@@ -176,6 +176,7 @@ def assist_scan(
 
     if score >= 30:
         reasons = [r for r in reasons if not r.startswith("No common scam wording")]
+        next_steps = [s for s in next_steps if not s.startswith("This looks low-risk")]
         urgent_step = "Stop and do NOT open this link, sign in, or share personal information."
         if urgent_step not in next_steps:
             next_steps.insert(0, urgent_step)
