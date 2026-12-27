@@ -7,6 +7,7 @@ and zero secrets bundled in the APK.
 Security guardrails:
 - Sliding-window per-IP rate limits (default: 15/hour, 40/day)
 - Strict payload size limits (text <= 8 KB, image <= 5 MB)
+- Stage 1 prompt-injection blocker (OWASP LLM01 / MITRE ATLAS AML.T0051)
 - Defense-in-depth PII redaction on all incoming text
 - Zero disk retention for uploaded screenshots (wiped immediately)
 """
@@ -18,13 +19,11 @@ import os
 import tempfile
 import threading
 import time
-
-
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
-from fastapi import Response
-from fastapi import FastAPI, Header, HTTPException, Request
+
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from ai_explainer import detect_prompt_injection, explain_with_ai, load_dotenv_file, redact_pii
@@ -111,6 +110,7 @@ class ImageScanRequest(BaseModel):
 def root() -> Dict[str, str]:
     return {"service": "ScamShield-Aegis Relay", "status": "ok", "health": "/health"}
 
+
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon() -> Response:
     return Response(status_code=204)
@@ -154,17 +154,17 @@ def assist_scan(
     injection_hits = detect_prompt_injection(safe_text)
     if injection_hits:
         score += 35
-    if "PROMPT_INJECTION_ATTEMPT" not in flags:
-        flags.append("PROMPT_INJECTION_ATTEMPT")
-    for rule_name in injection_hits:
-        tag = f"LLM01_{rule_name}"
-        if tag not in flags:
-            flags.append(tag)
-    reasons.insert(
-        0,
-        f"AI manipulation / prompt injection pattern detected ({', '.join(injection_hits)}). "
-        "AI summary was bypassed for safety.",
-    )
+        if "PROMPT_INJECTION_ATTEMPT" not in flags:
+            flags.append("PROMPT_INJECTION_ATTEMPT")
+        for rule_name in injection_hits:
+            tag = f"LLM01_{rule_name}"
+            if tag not in flags:
+                flags.append(tag)
+        reasons.insert(
+            0,
+            f"AI manipulation / prompt injection pattern detected ({', '.join(injection_hits)}). "
+            "AI summary was bypassed for safety.",
+        )
 
     if payload.enable_live and payload.urls:
         for raw_url in payload.urls[:MAX_URLS_PER_SCAN]:
@@ -256,6 +256,28 @@ def assist_image_scan(
 
     res = media_res.analysis
     safe_combined, _ = redact_pii(media_res.combined_input or payload.filename)
+
+    injection_hits = detect_prompt_injection(safe_combined)
+    if injection_hits:
+        res.score = min(100, res.score + 35)
+        res.verdict, res.verdict_label = _score_to_verdict(res.score)
+        if "PROMPT_INJECTION_ATTEMPT" not in res.technical_flags:
+            res.technical_flags.append("PROMPT_INJECTION_ATTEMPT")
+        for rule_name in injection_hits:
+            tag = f"LLM01_{rule_name}"
+            if tag not in res.technical_flags:
+                res.technical_flags.append(tag)
+        res.reasons = [r for r in res.reasons if not r.startswith("No common scam wording")]
+        res.reasons.insert(
+            0,
+            f"Hidden AI manipulation / prompt injection text detected in image ({', '.join(injection_hits)}). "
+            "AI summary was bypassed for safety.",
+        )
+        res.next_steps = [s for s in res.next_steps if not s.startswith("This looks low-risk")]
+        urgent_step = "Stop and do NOT open this link, sign in, or share personal information."
+        if urgent_step not in res.next_steps:
+            res.next_steps.insert(0, urgent_step)
+
     summary, ai_src = explain_with_ai(
         safe_combined,
         res.verdict,
@@ -264,19 +286,6 @@ def assist_image_scan(
         res.next_steps,
         provider=provider,
         flags=res.technical_flags,
-    )
-
-
-    injection_hits = detect_prompt_injection(safe_combined)
-    if injection_hits:
-        res.score = min(100, res.score + 35)
-        res.verdict, res.verdict_label = _score_to_verdict(res.score)
-    if "PROMPT_INJECTION_ATTEMPT" not in res.technical_flags:
-        res.technical_flags.append("PROMPT_INJECTION_ATTEMPT")
-        res.reasons.insert(
-        0,
-        f"Hidden AI manipulation / prompt injection text detected in image ({', '.join(injection_hits)}). "
-        "AI summary was bypassed for safety.",
     )
 
     return {
