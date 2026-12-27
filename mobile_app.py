@@ -1,17 +1,19 @@
-"""ScamShield-Aegis Mobile App (Flet 1.0 — Android & iOS Ready).
+"""ScamShield-Aegis Mobile App (Flet 1.0+ — Android & iOS Ready).
 
 Designed for everyday, non-technical users with plain English labels,
-traffic-light safety cards, screenshot/QR scanning, and one-tap FTC/IC3
-incident report saving. Reuses the shared ScamShield-Aegis Python core.
+traffic-light safety cards, screenshot/QR scanning, in-app private API key
+settings, and one-tap FTC/IC3 incident report saving.
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 import flet as ft
 
+import url_scanner
 from ai_explainer import explain_with_ai, identify_likely_cause, load_dotenv_file
 from evidence_log import DEFAULT_LOG_PATH, append_evidence
 from media_scanner import scan_image
@@ -37,15 +39,80 @@ PLAIN_VERDICT = {
     "Low Risk": ("Looks Safe", "No common scam warning signs were found.", COLOR_LOW, ft.Icons.VERIFIED_USER_ROUNDED),
 }
 
+API_KEY_SPECS = [
+    ("GEMINI_API_KEY", "Gemini API Key (AI summaries & screenshot text)"),
+    ("VIRUSTOTAL_API_KEY", "VirusTotal API Key (link reputation)"),
+    ("GOOGLE_SAFE_BROWSING_API_KEY", "Google Safe Browsing Key"),
+    ("URLHAUS_AUTH_KEY", "URLhaus Auth Key (malware links)"),
+    ("ABUSEIPDB_API_KEY", "AbuseIPDB Key (server reputation)"),
+]
+
+
+def _get_private_keys_path() -> Path:
+    """Return a private, writable key storage path outside the Git repo."""
+    app_data = os.getenv("FLET_APP_STORAGE_DATA")
+    if app_data:
+        return Path(app_data) / "api_keys.env"
+    return Path.home() / ".scamshield_aegis_keys.env"
+
+
+def _load_private_keys() -> None:
+    """Load saved in-app API keys into os.environ (overrides empty placeholders)."""
+    keys_path = _get_private_keys_path()
+    if not keys_path.is_file():
+        return
+    try:
+        for raw_line in keys_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k and v:
+                os.environ[k] = v
+    except OSError:
+        pass
+
+
+def _save_private_keys(values: dict[str, str]) -> Path:
+    """Persist API keys privately on-device and apply immediately to os.environ."""
+    keys_path = _get_private_keys_path()
+    keys_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["# ScamShield-Aegis local API keys (stored privately on device)"]
+    for env_name, _label in API_KEY_SPECS:
+        val = (values.get(env_name) or "").strip()
+        if val:
+            os.environ[env_name] = val
+            lines.append(f"{env_name}={val}")
+        else:
+            os.environ.pop(env_name, None)
+    keys_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Clear cached URL checks so newly entered threat-intel keys take effect right away
+    cache = getattr(url_scanner, "_LIVE_CACHE", None)
+    if isinstance(cache, dict):
+        cache.clear()
+    return keys_path
+
+
+def _count_active_keys() -> int:
+    count = 0
+    for env_name, _ in API_KEY_SPECS:
+        val = os.getenv(env_name, "").strip()
+        if val and not val.lower().startswith("your_"):
+            count += 1
+    return count
+
 
 async def main(page: ft.Page) -> None:
     load_dotenv_file()
+    _load_private_keys()
 
     page.title = "ScamShield"
     page.theme_mode = ft.ThemeMode.DARK
     page.bgcolor = BG_DARK
-    page.padding = 18
-    page.scroll = ft.ScrollMode.AUTO
+    page.padding = 0
 
     # Keep a phone-sized window when previewing on Windows desktop
     page.window.width = 430
@@ -56,10 +123,18 @@ async def main(page: ft.Page) -> None:
     page.services.append(file_picker)
     state = {"last_report_md": ""}
 
+    def _keys_badge_text() -> str:
+        n = _count_active_keys()
+        if n == 0:
+            return "Free built-in mode (tap gear to add API keys)"
+        return f"Enhanced mode: {n} of {len(API_KEY_SPECS)} API keys active"
+
+    keys_badge = ft.Text(_keys_badge_text(), size=12, color=ACCENT_BLUE)
+
     # Input controls
     input_field = ft.TextField(
         label="Paste a suspicious text, email, or link",
-        hint_text="Example: 'USPS parcel held...' or paste a web link here",
+        hint_text="Example: 'USPS parcel held...' or malicious.com",
         multiline=True,
         min_lines=4,
         max_lines=7,
@@ -180,6 +255,66 @@ async def main(page: ft.Page) -> None:
         loading_row.visible = busy
         check_btn.disabled = busy
         photo_btn.disabled = busy
+        page.update()
+
+    def _open_settings(_e: ft.ControlEvent) -> None:
+        key_fields: dict[str, ft.TextField] = {}
+        for env_name, label in API_KEY_SPECS:
+            current = os.getenv(env_name, "").strip()
+            if current.lower().startswith("your_"):
+                current = ""
+            key_fields[env_name] = ft.TextField(
+                label=label,
+                value=current,
+                password=True,
+                can_reveal_password=True,
+                bgcolor=INPUT_BG,
+                color=TEXT_MAIN,
+                text_size=13,
+            )
+
+        def _save_and_close(_ev: ft.ControlEvent) -> None:
+            _save_private_keys({k: (tf.value or "") for k, tf in key_fields.items()})
+            keys_badge.value = _keys_badge_text()
+            status_note.value = f"API keys saved privately on this device ({_count_active_keys()} active)."
+            page.pop_dialog()
+            page.update()
+
+        def _cancel(_ev: ft.ControlEvent) -> None:
+            page.pop_dialog()
+            page.update()
+
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Optional API Keys", size=18, weight=ft.FontWeight.BOLD),
+            content=ft.Container(
+                width=360,
+                content=ft.Column(
+                    tight=True,
+                    scroll=ft.ScrollMode.AUTO,
+                    spacing=10,
+                    controls=[
+                        ft.Text(
+                            "Keys are stored privately on this device only and are never shared.",
+                            size=12,
+                            color=TEXT_MUTED,
+                        ),
+                        *key_fields.values(),
+                    ],
+                ),
+            ),
+            actions=[
+                ft.TextButton(content="Cancel", on_click=_cancel),
+                ft.Button(
+                    content="Save Keys",
+                    bgcolor="#0284C7",
+                    color=TEXT_MAIN,
+                    on_click=_save_and_close,
+                ),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        page.show_dialog(dlg)
         page.update()
 
     def _render_scan(
@@ -348,21 +483,27 @@ async def main(page: ft.Page) -> None:
     async def on_save_report(_e: ft.ControlEvent) -> None:
         if not state["last_report_md"]:
             return
+        report_name = default_report_filename()
+        report_bytes = state["last_report_md"].encode("utf-8")
         try:
             dest = await file_picker.save_file(
                 dialog_title="Save Scam Report",
-                file_name=default_report_filename(),
+                file_name=report_name,
+                file_type=ft.FilePickerFileType.CUSTOM,
                 allowed_extensions=["md", "txt"],
+                src_bytes=report_bytes,
             )
-            if dest:
+            if not dest:
+                status_note.value = "Save canceled."
+            elif page.platform in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS):
+                # Android/iOS native file picker writes src_bytes directly to the chosen folder
+                status_note.value = f"Saved {report_name} to the folder you selected!"
+            else:
                 saved = save_incident_report(state["last_report_md"], dest)
                 status_note.value = f"Report saved: {saved.name}"
-            else:
-                saved = save_incident_report(state["last_report_md"])
-                status_note.value = f"Report saved: {saved}"
-        except Exception:
+        except Exception as exc:
             saved = save_incident_report(state["last_report_md"])
-            status_note.value = f"Report saved: {saved}"
+            status_note.value = f"Saved to private storage ({saved.name}): {exc}"
         page.update()
 
     def on_clear(_e: ft.ControlEvent) -> None:
@@ -401,32 +542,54 @@ async def main(page: ft.Page) -> None:
     clear_btn = ft.TextButton(content="Clear & Start Over", on_click=on_clear)
     save_report_btn.on_click = on_save_report
 
+    settings_btn = ft.IconButton(
+        icon=ft.Icons.SETTINGS_OUTLINED,
+        icon_color=TEXT_MUTED,
+        tooltip="Optional API Keys",
+        on_click=_open_settings,
+    )
+
     page.add(
-        ft.Column(
-            spacing=14,
-            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
-            controls=[
-                ft.Column(
-                    spacing=2,
-                    controls=[
-                        ft.Text("ScamShield", size=28, weight=ft.FontWeight.BOLD, color=TEXT_MAIN),
-                        ft.Text(
-                            "Check texts, links, and QR screenshots before you tap.",
-                            size=13,
-                            color=TEXT_MUTED,
-                        ),
-                    ],
-                ),
-                input_field,
-                ft.Column(spacing=2, controls=[live_switch, ai_switch]),
-                check_btn,
-                photo_btn,
-                loading_row,
-                verdict_card,
-                details_card,
-                save_report_btn,
-                ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[status_note, clear_btn]),
-            ],
+        ft.SafeArea(
+            expand=True,
+            minimum_padding=16,
+            content=ft.Column(
+                expand=True,
+                scroll=ft.ScrollMode.AUTO,
+                spacing=14,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                controls=[
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            ft.Column(
+                                spacing=2,
+                                expand=True,
+                                controls=[
+                                    ft.Text("ScamShield", size=28, weight=ft.FontWeight.BOLD, color=TEXT_MAIN),
+                                    ft.Text(
+                                        "Check texts, links, and QR screenshots before you tap.",
+                                        size=13,
+                                        color=TEXT_MUTED,
+                                    ),
+                                    keys_badge,
+                                ],
+                            ),
+                            settings_btn,
+                        ],
+                    ),
+                    input_field,
+                    ft.Column(spacing=2, controls=[live_switch, ai_switch]),
+                    check_btn,
+                    photo_btn,
+                    loading_row,
+                    verdict_card,
+                    details_card,
+                    save_report_btn,
+                    ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[status_note, clear_btn]),
+                ],
+            ),
         )
     )
 
