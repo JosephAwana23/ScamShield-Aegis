@@ -1,8 +1,9 @@
 """ScamShield-Aegis Mobile App (Flet 1.0+ — Android & iOS Ready).
 
 Designed for everyday, non-technical users with plain English labels,
-traffic-light safety cards, screenshot/QR scanning, in-app private API key
-settings, and one-tap FTC/IC3 incident report saving.
+traffic-light safety cards, screenshot/QR scanning, automatic privacy
+relay support, in-app private API key settings, and one-tap FTC/IC3
+incident report saving.
 """
 
 from __future__ import annotations
@@ -17,6 +18,12 @@ import url_scanner
 from ai_explainer import explain_with_ai, identify_likely_cause, load_dotenv_file
 from evidence_log import DEFAULT_LOG_PATH, append_evidence
 from media_scanner import scan_image
+from relay_client import (
+    DEFAULT_RELAY_TOKEN,
+    DEFAULT_RELAY_URL,
+    assist_message_via_relay,
+    scan_image_via_relay,
+)
 from report_exporter import build_incident_report, default_report_filename, save_incident_report
 from scam_analyzer import analyze_message
 from url_scanner import defang_url
@@ -40,6 +47,7 @@ PLAIN_VERDICT = {
 }
 
 API_KEY_SPECS = [
+    ("SCAMSHIELD_RELAY_URL", "Relay Server URL (optional override)"),
     ("GEMINI_API_KEY", "Gemini API Key (AI summaries & screenshot text)"),
     ("VIRUSTOTAL_API_KEY", "VirusTotal API Key (link reputation)"),
     ("GOOGLE_SAFE_BROWSING_API_KEY", "Google Safe Browsing Key"),
@@ -96,9 +104,16 @@ def _save_private_keys(values: dict[str, str]) -> Path:
     return keys_path
 
 
-def _count_active_keys() -> int:
+def _get_relay_url() -> str:
+    custom = os.getenv("SCAMSHIELD_RELAY_URL", "").strip()
+    return custom or DEFAULT_RELAY_URL.strip()
+
+
+def _count_personal_api_keys() -> int:
     count = 0
     for env_name, _ in API_KEY_SPECS:
+        if env_name == "SCAMSHIELD_RELAY_URL":
+            continue
         val = os.getenv(env_name, "").strip()
         if val and not val.lower().startswith("your_"):
             count += 1
@@ -124,10 +139,12 @@ async def main(page: ft.Page) -> None:
     state = {"last_report_md": ""}
 
     def _keys_badge_text() -> str:
-        n = _count_active_keys()
-        if n == 0:
-            return "Free built-in mode (tap gear to add API keys)"
-        return f"Enhanced mode: {n} of {len(API_KEY_SPECS)} API keys active"
+        n = _count_personal_api_keys()
+        if n > 0:
+            return f"Direct mode: {n} personal API key(s) active"
+        if _get_relay_url():
+            return "Cloud shield active (no setup needed)"
+        return "Built-in protection active (tap gear for optional keys)"
 
     keys_badge = ft.Text(_keys_badge_text(), size=12, color=ACCENT_BLUE)
 
@@ -263,11 +280,12 @@ async def main(page: ft.Page) -> None:
             current = os.getenv(env_name, "").strip()
             if current.lower().startswith("your_"):
                 current = ""
+            is_secret = env_name != "SCAMSHIELD_RELAY_URL"
             key_fields[env_name] = ft.TextField(
                 label=label,
                 value=current,
-                password=True,
-                can_reveal_password=True,
+                password=is_secret,
+                can_reveal_password=is_secret,
                 bgcolor=INPUT_BG,
                 color=TEXT_MAIN,
                 text_size=13,
@@ -276,7 +294,13 @@ async def main(page: ft.Page) -> None:
         def _save_and_close(_ev: ft.ControlEvent) -> None:
             _save_private_keys({k: (tf.value or "") for k, tf in key_fields.items()})
             keys_badge.value = _keys_badge_text()
-            status_note.value = f"API keys saved privately on this device ({_count_active_keys()} active)."
+            n_keys = _count_personal_api_keys()
+            if n_keys > 0:
+                status_note.value = f"Saved privately ({n_keys} personal API key(s) active)."
+            elif _get_relay_url():
+                status_note.value = "Saved — using Cloud shield relay."
+            else:
+                status_note.value = "Saved — using built-in protection."
             page.pop_dialog()
             page.update()
 
@@ -401,11 +425,32 @@ async def main(page: ft.Page) -> None:
         provider = "auto" if ai_switch.value else "none"
 
         def _work():
-            res = analyze_message(text, enable_live_urls=live)
-            summary, ai_src = explain_with_ai(
-                text, res.verdict, res.score, res.reasons, res.next_steps,
-                provider=provider, flags=res.technical_flags,
-            )
+            relay_url = _get_relay_url()
+            use_relay = bool(relay_url) and _count_personal_api_keys() == 0 and (live or ai_switch.value)
+            if use_relay:
+                local_res = analyze_message(text, enable_live_urls=False)
+                try:
+                    res, summary, ai_src = assist_message_via_relay(
+                        relay_url,
+                        raw_text=text,
+                        local_res=local_res,
+                        enable_live=live,
+                        use_ai=bool(ai_switch.value),
+                        app_token=DEFAULT_RELAY_TOKEN,
+                    )
+                except Exception as relay_exc:
+                    res = analyze_message(text, enable_live_urls=live)
+                    summary, ai_src = explain_with_ai(
+                        text, res.verdict, res.score, res.reasons, res.next_steps,
+                        provider="none", flags=res.technical_flags,
+                    )
+                    ai_src = f"{ai_src} (relay fallback: {relay_exc})"
+            else:
+                res = analyze_message(text, enable_live_urls=live)
+                summary, ai_src = explain_with_ai(
+                    text, res.verdict, res.score, res.reasons, res.next_steps,
+                    provider=provider, flags=res.technical_flags,
+                )
             entry = append_evidence(
                 text, res.score, res.verdict, res.technical_flags,
                 [defang_url(u) for u in res.extracted_urls], DEFAULT_LOG_PATH,
@@ -435,6 +480,45 @@ async def main(page: ft.Page) -> None:
         provider = "auto" if ai_switch.value else "none"
 
         def _work():
+            relay_url = _get_relay_url()
+            use_relay = bool(relay_url) and _count_personal_api_keys() == 0 and (live or ai_switch.value)
+            relay_err = ""
+            if use_relay:
+                try:
+                    res, rdata, summary, ai_src = scan_image_via_relay(
+                        relay_url,
+                        chosen_path,
+                        enable_live=live,
+                        use_ai=bool(ai_switch.value),
+                        app_token=DEFAULT_RELAY_TOKEN,
+                    )
+                    qr_list = list(rdata.get("qr_payloads_defanged", []))
+                    img_sha = str(rdata.get("image_sha256", ""))
+                    combined = str(rdata.get("combined_input_redacted", "")) or Path(chosen_path).name
+                    defanged_all = list(dict.fromkeys(qr_list + list(res.extracted_urls)))
+                    raw_record = f"[IMAGE sha256:{img_sha[:16]}] {combined}".strip()
+                    entry = append_evidence(
+                        raw_record, res.score, res.verdict, res.technical_flags, defanged_all, DEFAULT_LOG_PATH
+                    )
+                    extra = [
+                        f"Image: {Path(chosen_path).name} ({rdata.get('mime_type', 'image')})",
+                        f"Image SHA-256: {img_sha}",
+                        f"QR Engine: {rdata.get('qr_engine', 'relay')}",
+                        f"OCR Engine: {rdata.get('ocr_source', 'relay')}",
+                    ]
+                    for q in qr_list:
+                        extra.append(f"Decoded QR (safe): {q}")
+                    for w in rdata.get("warnings", []):
+                        extra.append(f"Note: {w}")
+                    img_meta = {
+                        "file_name": Path(chosen_path).name,
+                        "mime_type": rdata.get("mime_type", ""),
+                        "image_sha256": img_sha,
+                    }
+                    return combined, res, summary, ai_src, str(entry["entry_hash"]), extra, qr_list, img_meta
+                except Exception as exc:
+                    relay_err = str(exc)
+
             media_res = scan_image(chosen_path, enable_live=live, ocr_provider=provider)
             res = media_res.analysis
             summary, ai_src = explain_with_ai(
@@ -449,31 +533,43 @@ async def main(page: ft.Page) -> None:
             entry = append_evidence(
                 raw_record, res.score, res.verdict, res.technical_flags, defanged_all, DEFAULT_LOG_PATH
             )
-            return media_res, res, summary, ai_src, str(entry["entry_hash"])
-
-        try:
-            media_res, res, summary, ai_src, entry_hash = await asyncio.to_thread(_work)
             extra = [
                 f"Image: {Path(media_res.image_path).name} ({media_res.mime_type})",
                 f"Image SHA-256: {media_res.image_sha256}",
                 f"QR Engine: {media_res.qr_engine}",
                 f"OCR Engine: {media_res.ocr_source}",
             ]
+            if relay_err:
+                extra.append(f"Relay Fallback: {relay_err}")
             for q in media_res.qr_payloads_defanged:
                 extra.append(f"Decoded QR (safe): {q}")
+            img_meta = {
+                "file_name": Path(media_res.image_path).name,
+                "mime_type": media_res.mime_type,
+                "image_sha256": media_res.image_sha256,
+            }
+            return (
+                (media_res.combined_input or Path(chosen_path).name),
+                res,
+                summary,
+                ai_src,
+                str(entry["entry_hash"]),
+                extra,
+                media_res.qr_payloads_defanged,
+                img_meta,
+            )
+
+        try:
+            combined, res, summary, ai_src, entry_hash, extra, qr_list, img_meta = await asyncio.to_thread(_work)
             _render_scan(
-                raw_input=media_res.combined_input or Path(media_res.image_path).name,
+                raw_input=combined,
                 res=res,
                 summary=summary,
                 ai_src=ai_src,
                 logged_hash=entry_hash,
                 extra_tech=extra,
-                qr_payloads=media_res.qr_payloads_defanged,
-                image_meta={
-                    "file_name": Path(media_res.image_path).name,
-                    "mime_type": media_res.mime_type,
-                    "image_sha256": media_res.image_sha256,
-                },
+                qr_payloads=qr_list,
+                image_meta=img_meta,
             )
         except Exception as exc:
             status_note.value = f"Could not scan image: {exc}"

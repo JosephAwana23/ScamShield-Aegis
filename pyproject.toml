@@ -34,4 +34,7 @@ exclude = [
     "__pycache__",
     ".venv",
     "venv",
+    "relay_server.py",
+    "Dockerfile",
+    "requirements-server.txt",
 ]
