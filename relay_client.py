@@ -15,7 +15,7 @@ from ai_explainer import _get_ssl_context, redact_pii
 # Once you deploy relay_server.py (e.g., on Render or Cloud Run), paste your
 # public HTTPS URL here before rebuilding the Android APK:
 # Example: DEFAULT_RELAY_URL = "https://scamshield-relay.onrender.com"
-DEFAULT_RELAY_URL = ""
+DEFAULT_RELAY_URL = "https://scamshield-aegis-relay.onrender.com/"
 DEFAULT_RELAY_TOKEN = ""
 
 
@@ -25,7 +25,7 @@ def _post_json(
     body: Dict[str, Any],
     *,
     app_token: str = "",
-    timeout: float = 35.0,
+    timeout: float = 70.0,
 ) -> Dict[str, Any]:
     url = base_url.rstrip("/") + endpoint
     headers = {"Content-Type": "application/json", "User-Agent": "ScamShield-Aegis-Mobile/1.3"}
