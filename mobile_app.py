@@ -1,18 +1,29 @@
 """ScamShield-Aegis Mobile App (Flet 1.0+ — Android & iOS Ready).
 
 Designed for everyday, non-technical users with plain English labels,
-traffic-light safety cards, screenshot/QR scanning, automatic privacy
-relay support, in-app private API key settings, and one-tap FTC/IC3
-incident report saving.
+traffic-light safety cards, live camera QR/notice capture, gallery
+screenshot scanning, automatic privacy relay support, in-app private
+API key settings, and one-tap FTC/IC3 incident report saving.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
+import tempfile
 from pathlib import Path
 
 import flet as ft
+
+try:
+    import flet_camera as fc
+except ImportError:
+    fc = None  # type: ignore[assignment]
+
+try:
+    import flet_permission_handler as fph
+except ImportError:
+    fph = None  # type: ignore[assignment]
 
 import url_scanner
 from ai_explainer import explain_with_ai, identify_likely_cause, load_dotenv_file
@@ -133,9 +144,14 @@ async def main(page: ft.Page) -> None:
     page.window.width = 430
     page.window.height = 840
 
-    # Flet 1.0 FilePicker service
+    # Flet 1.0 services
     file_picker = ft.FilePicker()
     page.services.append(file_picker)
+
+    perm_handler = fph.PermissionHandler() if fph is not None else None
+    if perm_handler is not None:
+        page.services.append(perm_handler)
+
     state = {"last_report_md": ""}
 
     def _keys_badge_text() -> str:
@@ -194,7 +210,7 @@ async def main(page: ft.Page) -> None:
     verdict_icon = ft.Icon(ft.Icons.SHIELD_OUTLINED, color=ACCENT_BLUE, size=34)
     verdict_heading = ft.Text("Ready to Check", size=22, weight=ft.FontWeight.BOLD, color=TEXT_MAIN)
     verdict_tagline = ft.Text(
-        "Paste any message or pick a screenshot below. Links are never opened.",
+        "Paste a message, point your camera at a QR code, or pick a screenshot. Links are never opened.",
         size=13,
         color=TEXT_MUTED,
     )
@@ -271,6 +287,7 @@ async def main(page: ft.Page) -> None:
         loading_text.value = msg
         loading_row.visible = busy
         check_btn.disabled = busy
+        camera_btn.disabled = busy
         photo_btn.disabled = busy
         page.update()
 
@@ -413,6 +430,113 @@ async def main(page: ft.Page) -> None:
         status_note.value = "Saved securely to your tamper-evident evidence log."
         page.update()
 
+    async def _run_image_scan(image_path: Path, display_name: str, *, delete_after: bool = False) -> None:
+        _set_busy(True, "Reading QR code and text safely...")
+        live = bool(live_switch.value)
+        provider = "auto" if ai_switch.value else "none"
+
+        def _work():
+            relay_url = _get_relay_url()
+            use_relay = bool(relay_url) and _count_personal_api_keys() == 0 and (live or ai_switch.value)
+            relay_err = ""
+            if use_relay:
+                try:
+                    res, rdata, summary, ai_src = scan_image_via_relay(
+                        relay_url,
+                        image_path,
+                        enable_live=live,
+                        use_ai=bool(ai_switch.value),
+                        app_token=DEFAULT_RELAY_TOKEN,
+                    )
+                    qr_list = list(rdata.get("qr_payloads_defanged", []))
+                    img_sha = str(rdata.get("image_sha256", ""))
+                    combined = str(rdata.get("combined_input_redacted", "")) or display_name
+                    defanged_all = list(dict.fromkeys(qr_list + list(res.extracted_urls)))
+                    raw_record = f"[IMAGE sha256:{img_sha[:16]}] {combined}".strip()
+                    entry = append_evidence(
+                        raw_record, res.score, res.verdict, res.technical_flags, defanged_all, DEFAULT_LOG_PATH
+                    )
+                    extra = [
+                        f"Image: {display_name} ({rdata.get('mime_type', 'image')})",
+                        f"Image SHA-256: {img_sha}",
+                        f"QR Engine: {rdata.get('qr_engine', 'relay')}",
+                        f"OCR Engine: {rdata.get('ocr_source', 'relay')}",
+                    ]
+                    for q in qr_list:
+                        extra.append(f"Decoded QR (safe): {q}")
+                    for w in rdata.get("warnings", []):
+                        extra.append(f"Note: {w}")
+                    img_meta = {
+                        "file_name": display_name,
+                        "mime_type": rdata.get("mime_type", ""),
+                        "image_sha256": img_sha,
+                    }
+                    return combined, res, summary, ai_src, str(entry["entry_hash"]), extra, qr_list, img_meta
+                except Exception as exc:
+                    relay_err = str(exc)
+
+            media_res = scan_image(image_path, enable_live=live, ocr_provider=provider)
+            res = media_res.analysis
+            summary, ai_src = explain_with_ai(
+                media_res.combined_input or display_name,
+                res.verdict, res.score, res.reasons, res.next_steps,
+                provider=provider, flags=res.technical_flags,
+            )
+            defanged_all = list(
+                dict.fromkeys(media_res.qr_payloads_defanged + [defang_url(u) for u in res.extracted_urls])
+            )
+            raw_record = f"[IMAGE sha256:{media_res.image_sha256[:16]}] {media_res.combined_input}".strip()
+            entry = append_evidence(
+                raw_record, res.score, res.verdict, res.technical_flags, defanged_all, DEFAULT_LOG_PATH
+            )
+            extra = [
+                f"Image: {display_name} ({media_res.mime_type})",
+                f"Image SHA-256: {media_res.image_sha256}",
+                f"QR Engine: {media_res.qr_engine}",
+                f"OCR Engine: {media_res.ocr_source}",
+            ]
+            if relay_err:
+                extra.append(f"Relay Fallback: {relay_err}")
+            for q in media_res.qr_payloads_defanged:
+                extra.append(f"Decoded QR (safe): {q}")
+            img_meta = {
+                "file_name": display_name,
+                "mime_type": media_res.mime_type,
+                "image_sha256": media_res.image_sha256,
+            }
+            return (
+                (media_res.combined_input or display_name),
+                res,
+                summary,
+                ai_src,
+                str(entry["entry_hash"]),
+                extra,
+                media_res.qr_payloads_defanged,
+                img_meta,
+            )
+
+        try:
+            combined, res, summary, ai_src, entry_hash, extra, qr_list, img_meta = await asyncio.to_thread(_work)
+            _render_scan(
+                raw_input=combined,
+                res=res,
+                summary=summary,
+                ai_src=ai_src,
+                logged_hash=entry_hash,
+                extra_tech=extra,
+                qr_payloads=qr_list,
+                image_meta=img_meta,
+            )
+        except Exception as exc:
+            status_note.value = f"Could not scan image: {exc}"
+        finally:
+            if delete_after:
+                try:
+                    image_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            _set_busy(False)
+
     async def on_check_text(_e: ft.ControlEvent) -> None:
         text = (input_field.value or "").strip()
         if not text:
@@ -465,6 +589,145 @@ async def main(page: ft.Page) -> None:
         finally:
             _set_busy(False)
 
+    async def on_open_camera(_e: ft.ControlEvent) -> None:
+        if fc is None or page.platform not in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS):
+            status_note.value = "Live camera works on Android & iOS phones. Use 'Pick Screenshot / Photo' on desktop."
+            page.update()
+            return
+
+        if perm_handler is not None:
+            try:
+                perm_status = await perm_handler.request(fph.Permission.CAMERA)
+                granted = perm_status is not None and perm_status.name.upper() in ("GRANTED", "LIMITED")
+                if not granted:
+                    status_note.value = "Camera permission denied. Allow Camera in phone Settings to scan QR codes."
+                    page.update()
+                    return
+            except Exception as exc:
+                status_note.value = f"Camera permission check failed: {exc}"
+                page.update()
+                return
+
+        cam_state = {"ready": False, "capturing": False}
+        cam_status = ft.Text("Starting rear camera...", size=12, color=TEXT_MUTED)
+        cam_preview = fc.Camera(
+            expand=True,
+            preview_enabled=True,
+            content=ft.Container(
+                alignment=ft.Alignment.CENTER,
+                content=ft.Icon(
+                    ft.Icons.CENTER_FOCUS_STRONG,
+                    color=ft.Colors.WHITE_70,
+                    size=64,
+                ),
+            ),
+        )
+
+        async def _close_camera(_ev=None) -> None:
+            if cam_state["ready"]:
+                try:
+                    await cam_preview.pause_preview()
+                except Exception:
+                    pass
+                cam_state["ready"] = False
+            page.pop_dialog()
+            page.update()
+
+        async def _capture_and_scan(_ev: ft.ControlEvent) -> None:
+            if not cam_state["ready"] or cam_state["capturing"]:
+                return
+            cam_state["capturing"] = True
+            capture_btn.disabled = True
+            cam_status.value = "Capturing photo safely..."
+            page.update()
+
+            try:
+                photo_bytes = await cam_preview.take_picture()
+            except Exception as exc:
+                cam_status.value = f"Could not capture photo: {exc}"
+                cam_state["capturing"] = False
+                capture_btn.disabled = False
+                page.update()
+                return
+
+            await _close_camera()
+
+            if not photo_bytes:
+                status_note.value = "No image captured. Please try again."
+                page.update()
+                return
+
+            tmp_dir = Path(os.getenv("FLET_APP_STORAGE_TEMP") or tempfile.gettempdir())
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path = tmp_dir / "scamshield_camera_capture.jpg"
+            tmp_path.write_bytes(photo_bytes)
+            await _run_image_scan(tmp_path, "camera_qr_scan.jpg", delete_after=True)
+
+        capture_btn = ft.Button(
+            content="Capture & Scan",
+            icon=ft.Icons.QR_CODE_SCANNER,
+            bgcolor="#0F766E",
+            color=TEXT_MAIN,
+            disabled=True,
+            on_click=_capture_and_scan,
+        )
+
+        cam_dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Scan QR Code or Notice", size=18, weight=ft.FontWeight.BOLD),
+            content=ft.Container(
+                width=340,
+                height=390,
+                content=ft.Column(
+                    spacing=10,
+                    controls=[
+                        ft.Container(
+                            expand=True,
+                            bgcolor="#000000",
+                            border_radius=12,
+                            clip_behavior=ft.ClipBehavior.HARD_EDGE,
+                            content=cam_preview,
+                        ),
+                        cam_status,
+                    ],
+                ),
+            ),
+            actions=[
+                ft.TextButton(content="Cancel", on_click=_close_camera),
+                capture_btn,
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+
+        page.show_dialog(cam_dlg)
+        page.update()
+
+        try:
+            await asyncio.sleep(0.15)
+            cameras = await cam_preview.get_available_cameras()
+            if not cameras:
+                cam_status.value = "No camera found on this device."
+                page.update()
+                return
+
+            back_cam = next(
+                (c for c in cameras if c.lens_direction == fc.CameraLensDirection.BACK),
+                cameras[0],
+            )
+            await cam_preview.initialize(
+                description=back_cam,
+                resolution_preset=fc.ResolutionPreset.HIGH,
+                enable_audio=False,
+                image_format_group=fc.ImageFormatGroup.JPEG,
+            )
+            cam_state["ready"] = True
+            capture_btn.disabled = False
+            cam_status.value = "Center the QR code or text, then tap Capture & Scan."
+            page.update()
+        except Exception as exc:
+            cam_status.value = f"Camera error: {exc}"
+            page.update()
+
     async def on_scan_photo(_e: ft.ControlEvent) -> None:
         files = await file_picker.pick_files(
             dialog_title="Choose a Screenshot or QR Photo",
@@ -473,108 +736,8 @@ async def main(page: ft.Page) -> None:
         )
         if not files or not files[0].path:
             return
-
-        chosen_path = files[0].path
-        _set_busy(True, "Reading screenshot / QR code safely...")
-        live = bool(live_switch.value)
-        provider = "auto" if ai_switch.value else "none"
-
-        def _work():
-            relay_url = _get_relay_url()
-            use_relay = bool(relay_url) and _count_personal_api_keys() == 0 and (live or ai_switch.value)
-            relay_err = ""
-            if use_relay:
-                try:
-                    res, rdata, summary, ai_src = scan_image_via_relay(
-                        relay_url,
-                        chosen_path,
-                        enable_live=live,
-                        use_ai=bool(ai_switch.value),
-                        app_token=DEFAULT_RELAY_TOKEN,
-                    )
-                    qr_list = list(rdata.get("qr_payloads_defanged", []))
-                    img_sha = str(rdata.get("image_sha256", ""))
-                    combined = str(rdata.get("combined_input_redacted", "")) or Path(chosen_path).name
-                    defanged_all = list(dict.fromkeys(qr_list + list(res.extracted_urls)))
-                    raw_record = f"[IMAGE sha256:{img_sha[:16]}] {combined}".strip()
-                    entry = append_evidence(
-                        raw_record, res.score, res.verdict, res.technical_flags, defanged_all, DEFAULT_LOG_PATH
-                    )
-                    extra = [
-                        f"Image: {Path(chosen_path).name} ({rdata.get('mime_type', 'image')})",
-                        f"Image SHA-256: {img_sha}",
-                        f"QR Engine: {rdata.get('qr_engine', 'relay')}",
-                        f"OCR Engine: {rdata.get('ocr_source', 'relay')}",
-                    ]
-                    for q in qr_list:
-                        extra.append(f"Decoded QR (safe): {q}")
-                    for w in rdata.get("warnings", []):
-                        extra.append(f"Note: {w}")
-                    img_meta = {
-                        "file_name": Path(chosen_path).name,
-                        "mime_type": rdata.get("mime_type", ""),
-                        "image_sha256": img_sha,
-                    }
-                    return combined, res, summary, ai_src, str(entry["entry_hash"]), extra, qr_list, img_meta
-                except Exception as exc:
-                    relay_err = str(exc)
-
-            media_res = scan_image(chosen_path, enable_live=live, ocr_provider=provider)
-            res = media_res.analysis
-            summary, ai_src = explain_with_ai(
-                media_res.combined_input or Path(chosen_path).name,
-                res.verdict, res.score, res.reasons, res.next_steps,
-                provider=provider, flags=res.technical_flags,
-            )
-            defanged_all = list(
-                dict.fromkeys(media_res.qr_payloads_defanged + [defang_url(u) for u in res.extracted_urls])
-            )
-            raw_record = f"[IMAGE sha256:{media_res.image_sha256[:16]}] {media_res.combined_input}".strip()
-            entry = append_evidence(
-                raw_record, res.score, res.verdict, res.technical_flags, defanged_all, DEFAULT_LOG_PATH
-            )
-            extra = [
-                f"Image: {Path(media_res.image_path).name} ({media_res.mime_type})",
-                f"Image SHA-256: {media_res.image_sha256}",
-                f"QR Engine: {media_res.qr_engine}",
-                f"OCR Engine: {media_res.ocr_source}",
-            ]
-            if relay_err:
-                extra.append(f"Relay Fallback: {relay_err}")
-            for q in media_res.qr_payloads_defanged:
-                extra.append(f"Decoded QR (safe): {q}")
-            img_meta = {
-                "file_name": Path(media_res.image_path).name,
-                "mime_type": media_res.mime_type,
-                "image_sha256": media_res.image_sha256,
-            }
-            return (
-                (media_res.combined_input or Path(chosen_path).name),
-                res,
-                summary,
-                ai_src,
-                str(entry["entry_hash"]),
-                extra,
-                media_res.qr_payloads_defanged,
-                img_meta,
-            )
-
-        try:
-            combined, res, summary, ai_src, entry_hash, extra, qr_list, img_meta = await asyncio.to_thread(_work)
-            _render_scan(
-                raw_input=combined,
-                res=res,
-                summary=summary,
-                ai_src=ai_src,
-                logged_hash=entry_hash,
-                extra_tech=extra,
-                qr_payloads=qr_list,
-                image_meta=img_meta,
-            )
-        except Exception as exc:
-            status_note.value = f"Could not scan image: {exc}"
-        finally:
-            _set_busy(False)
+        chosen = Path(files[0].path)
+        await _run_image_scan(chosen, chosen.name, delete_after=False)
 
     async def on_save_report(_e: ft.ControlEvent) -> None:
         if not state["last_report_md"]:
@@ -592,7 +755,6 @@ async def main(page: ft.Page) -> None:
             if not dest:
                 status_note.value = "Save canceled."
             elif page.platform in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS):
-                # Android/iOS native file picker writes src_bytes directly to the chosen folder
                 status_note.value = f"Saved {report_name} to the folder you selected!"
             else:
                 saved = save_incident_report(state["last_report_md"], dest)
@@ -611,7 +773,9 @@ async def main(page: ft.Page) -> None:
         verdict_icon.color = ACCENT_BLUE
         verdict_heading.value = "Ready to Check"
         verdict_heading.color = TEXT_MAIN
-        verdict_tagline.value = "Paste any message or pick a screenshot below. Links are never opened."
+        verdict_tagline.value = (
+            "Paste a message, point your camera at a QR code, or pick a screenshot. Links are never opened."
+        )
         verdict_card.border = ft.Border.all(2, "#334155")
         score_bar.value = 0
         cause_badge.value = ""
@@ -627,12 +791,20 @@ async def main(page: ft.Page) -> None:
         height=48,
         on_click=on_check_text,
     )
-    photo_btn = ft.Button(
-        content="Scan Screenshot or QR Photo",
-        icon=ft.Icons.PHOTO_CAMERA_OUTLINED,
+    camera_btn = ft.Button(
+        content="Scan QR / Notice with Camera",
+        icon=ft.Icons.QR_CODE_SCANNER,
         bgcolor="#0F766E",
         color=TEXT_MAIN,
         height=48,
+        on_click=on_open_camera,
+    )
+    photo_btn = ft.Button(
+        content="Pick Saved Screenshot / Photo",
+        icon=ft.Icons.PHOTO_LIBRARY_OUTLINED,
+        bgcolor="#334155",
+        color=TEXT_MAIN,
+        height=46,
         on_click=on_scan_photo,
     )
     clear_btn = ft.TextButton(content="Clear & Start Over", on_click=on_clear)
@@ -665,7 +837,7 @@ async def main(page: ft.Page) -> None:
                                 controls=[
                                     ft.Text("ScamShield", size=28, weight=ft.FontWeight.BOLD, color=TEXT_MAIN),
                                     ft.Text(
-                                        "Check texts, links, and QR screenshots before you tap.",
+                                        "Check texts, links, and QR codes before you tap.",
                                         size=13,
                                         color=TEXT_MUTED,
                                     ),
@@ -678,6 +850,7 @@ async def main(page: ft.Page) -> None:
                     input_field,
                     ft.Column(spacing=2, controls=[live_switch, ai_switch]),
                     check_btn,
+                    camera_btn,
                     photo_btn,
                     loading_row,
                     verdict_card,
