@@ -9,6 +9,7 @@ API key settings, and one-tap FTC/IC3 incident report saving.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import os
 import tempfile
 from pathlib import Path
@@ -16,14 +17,14 @@ from pathlib import Path
 import flet as ft
 
 try:
-    import flet_camera as fc
+    fc = importlib.import_module("flet_camera")
 except ImportError:
-    fc = None  # type: ignore[assignment]
+    fc = None
 
 try:
-    import flet_permission_handler as fph
+    fph = importlib.import_module("flet_permission_handler")
 except ImportError:
-    fph = None  # type: ignore[assignment]
+    fph = None
 
 import url_scanner
 from ai_explainer import explain_with_ai, identify_likely_cause, load_dotenv_file
