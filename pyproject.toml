@@ -1,0 +1,37 @@
+[project]
+name = "scamshield-aegis"
+version = "1.2.0"
+description = "Everyday scam, phishing, screenshot/QR safety checker with tamper-evident logging and FTC/IC3 report export."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+    { name = "Joseph Awana" }
+]
+dependencies = [
+    "flet>=1.0.0",
+    "certifi>=2024.8.30",
+]
+
+[tool.flet]
+org = "com.scamshield"
+product = "ScamShield-Aegis"
+company = "ScamShield-Aegis"
+copyright = "Copyright (c) 2026 Joseph Awana"
+
+[tool.flet.app]
+path = "."
+module = "mobile_app"
+exclude = [
+    ".env",
+    "*.jsonl",
+    "scamshield_report_*.md",
+    "test_shield.py",
+    "app_gui.py",
+    "cli.py",
+    "build",
+    "dist",
+    ".git",
+    "__pycache__",
+    ".venv",
+    "venv",
+]
