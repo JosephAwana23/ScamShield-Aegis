@@ -13,3 +13,5 @@ opencv-python-headless>=4.10.0.84
 
 # Optional: Mobile & Cross-Platform App (mobile_app.py)
 flet>=1.0.0
+flet-permission-handler>=1.0.0
+flet-camera>=1.0.0
