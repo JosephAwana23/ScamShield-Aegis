@@ -18,6 +18,8 @@ import os
 import tempfile
 import threading
 import time
+
+
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
@@ -25,7 +27,7 @@ from fastapi import Response
 from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from ai_explainer import explain_with_ai, load_dotenv_file, redact_pii
+from ai_explainer import detect_prompt_injection, explain_with_ai, load_dotenv_file, redact_pii
 from media_scanner import detect_image_mime, scan_image
 from url_scanner import defang_url, scan_url
 
@@ -149,6 +151,21 @@ def assist_scan(
     flags = list(payload.local_flags)
     url_results_out: List[Dict[str, Any]] = []
 
+    injection_hits = detect_prompt_injection(safe_text)
+    if injection_hits:
+        score += 35
+    if "PROMPT_INJECTION_ATTEMPT" not in flags:
+        flags.append("PROMPT_INJECTION_ATTEMPT")
+    for rule_name in injection_hits:
+        tag = f"LLM01_{rule_name}"
+        if tag not in flags:
+            flags.append(tag)
+    reasons.insert(
+        0,
+        f"AI manipulation / prompt injection pattern detected ({', '.join(injection_hits)}). "
+        "AI summary was bypassed for safety.",
+    )
+
     if payload.enable_live and payload.urls:
         for raw_url in payload.urls[:MAX_URLS_PER_SCAN]:
             offline_res = scan_url(raw_url, enable_live=False)
@@ -247,6 +264,19 @@ def assist_image_scan(
         res.next_steps,
         provider=provider,
         flags=res.technical_flags,
+    )
+
+
+    injection_hits = detect_prompt_injection(safe_combined)
+    if injection_hits:
+        res.score = min(100, res.score + 35)
+        res.verdict, res.verdict_label = _score_to_verdict(res.score)
+    if "PROMPT_INJECTION_ATTEMPT" not in res.technical_flags:
+        res.technical_flags.append("PROMPT_INJECTION_ATTEMPT")
+        res.reasons.insert(
+        0,
+        f"Hidden AI manipulation / prompt injection text detected in image ({', '.join(injection_hits)}). "
+        "AI summary was bypassed for safety.",
     )
 
     return {
