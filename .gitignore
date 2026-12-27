@@ -4,6 +4,9 @@ scan_evidence.jsonl
 *.jsonl
 scamshield_report_*.md
 
+# Local build-only relay token (never commit to GitHub)
+relay_token_local.py
+
 # Python & virtual environments
 __pycache__/
 *.py[cod]

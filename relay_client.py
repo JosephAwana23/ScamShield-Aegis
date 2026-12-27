@@ -16,7 +16,13 @@ from ai_explainer import _get_ssl_context, redact_pii
 # public HTTPS URL here before rebuilding the Android APK:
 # Example: DEFAULT_RELAY_URL = "https://scamshield-relay.onrender.com"
 DEFAULT_RELAY_URL = "https://scamshield-aegis-relay.onrender.com/"
-DEFAULT_RELAY_TOKEN = ""
+
+try:
+    from relay_token_local import RELAY_TOKEN as _LOCAL_TOKEN
+except ImportError:
+    _LOCAL_TOKEN = ""
+
+DEFAULT_RELAY_TOKEN = _LOCAL_TOKEN
 
 
 def _post_json(
