@@ -105,7 +105,7 @@ class ImageScanRequest(BaseModel):
     use_ai: bool = True
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def root() -> Dict[str, str]:
     return {"service": "ScamShield-Aegis Relay", "status": "ok", "health": "/health"}
 
