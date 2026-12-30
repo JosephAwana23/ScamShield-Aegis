@@ -15,19 +15,22 @@ Security guardrails:
 from __future__ import annotations
 
 import base64
+from collections import defaultdict, deque
 import os
 import tempfile
 import threading
 import time
-from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
 
-from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi import FastAPI, File, Header, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ai_explainer import detect_prompt_injection, explain_with_ai, load_dotenv_file, redact_pii
 from media_scanner import detect_image_mime, scan_image
+from scam_analyzer import analyze_message
 from url_scanner import defang_url, scan_url
 
 load_dotenv_file()
@@ -42,6 +45,9 @@ RELAY_APP_TOKEN = os.getenv("RELAY_APP_TOKEN", "").strip()
 
 app = FastAPI(title="ScamShield-Aegis Relay", version="1.3.0")
 
+PWA_DIR = Path(__file__).parent / "pwa"
+if PWA_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=PWA_DIR), name="static")
 _rate_lock = threading.Lock()
 _hits_by_ip: Dict[str, Deque[float]] = defaultdict(deque)
 
@@ -106,9 +112,21 @@ class ImageScanRequest(BaseModel):
     use_ai: bool = True
 
 
+class PWAScanRequest(BaseModel):
+    content: str = Field(..., max_length=MAX_TEXT_CHARS)
+    enable_live: bool = True
+    use_ai: bool = True
+
+
+
 @app.api_route("/", methods=["GET", "HEAD"])
-def root() -> Dict[str, str]:
+def root():
+    index_file = PWA_DIR / "index.html"
+    if index_file.is_file():
+        return FileResponse(index_file)
     return {"service": "ScamShield-Aegis Relay", "status": "ok", "health": "/health"}
+
+
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -314,4 +332,90 @@ def assist_image_scan(
         ],
         "ai_summary": summary,
         "ai_source": f"relay:{ai_src}",
+    }
+
+
+@app.post("/api/scan")
+def pwa_text_scan(
+    payload: PWAScanRequest,
+    request: Request,
+    x_scamshield_token: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    _enforce_limits(request, x_scamshield_token)
+
+    safe_text, _ = redact_pii(payload.content)
+    res = analyze_message(safe_text, enable_live_urls=payload.enable_live)
+
+    injection_hits = detect_prompt_injection(safe_text)
+    if injection_hits:
+        res.score = min(100, res.score + 35)
+        res.verdict, res.verdict_label = _score_to_verdict(res.score)
+        if "PROMPT_INJECTION_ATTEMPT" not in res.technical_flags:
+            res.technical_flags.append("PROMPT_INJECTION_ATTEMPT")
+        res.reasons.insert(
+            0,
+            f"AI manipulation / prompt injection pattern detected ({', '.join(injection_hits)}). "
+            "AI summary was bypassed for safety.",
+        )
+
+    provider = "auto" if payload.use_ai else "none"
+    ai_summary, ai_src = explain_with_ai(
+        safe_text,
+        res.verdict,
+        res.score,
+        res.reasons,
+        res.next_steps,
+        provider=provider,
+        flags=res.technical_flags,
+    )
+
+    return {
+        "risk_level": f"{res.verdict} ({res.score}/100 - {res.verdict_label})",
+        "summary": ai_summary,
+        "score": res.score,
+        "verdict": res.verdict,
+        "reasons": res.reasons,
+        "next_steps": res.next_steps,
+        "technical_flags": res.technical_flags,
+        "unicode_issues": res.unicode_issues,
+        "extracted_urls": [defang_url(u) for u in res.extracted_urls],
+        "extracted_emails": res.extracted_emails,
+        "extracted_phones": res.extracted_phones,
+        "url_results": [
+            {
+                "defanged_url": ur.defanged_url,
+                "registrable_domain": ur.registrable_domain,
+                "score": ur.score,
+                "verdict": ur.verdict,
+                "live_enrichment": ur.live_enrichment,
+            }
+            for ur in res.url_results
+        ],
+        "ai_source": f"relay:{ai_src}",
+    }
+
+
+@app.post("/api/scan-image")
+async def pwa_image_scan(
+    request: Request,
+    file: UploadFile = File(...),
+    x_scamshield_token: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    raw_bytes = await file.read()
+    if not raw_bytes or len(raw_bytes) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Image must be under 5 MB.")
+
+    # Reuse your existing /v1/scan-image pipeline (media_scanner + prompt-injection + AI)
+    img_payload = ImageScanRequest(
+        filename=file.filename or "screenshot.png",
+        image_b64=base64.b64encode(raw_bytes).decode("ascii"),
+        enable_live=True,
+        use_ai=True,
+    )
+    result = assist_image_scan(img_payload, request, x_scamshield_token)
+
+    return {
+        **result,
+        "risk_level": f"{result['verdict']} ({result['score']}/100 - {result['verdict_label']})",
+        "summary": result["ai_summary"],
     }

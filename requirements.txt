@@ -15,3 +15,4 @@ opencv-python-headless>=4.10.0.84
 flet>=1.0.0
 flet-permission-handler>=1.0.0
 flet-camera>=1.0.0
+python-multipart>=0.0.37

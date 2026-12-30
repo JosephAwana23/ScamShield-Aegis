@@ -1,0 +1,16 @@
+{
+  "name": "ScamShield-Aegis",
+  "short_name": "ScamShield",
+  "description": "Defensive phishing, URL, and QR code scanner",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "icons": [
+    {
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    }
+  ]
+}

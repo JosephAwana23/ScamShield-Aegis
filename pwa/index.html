@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ScamShield-Aegis</title>
+
+  <!-- iOS Safari PWA Meta Tags -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ScamShield" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png" />
+
+  <!-- Lightweight QR Scanner Library -->
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #1f2937;
+      --accent: #38bdf8;
+      --danger: #ef4444;
+      --warn: #f59e0b;
+      --safe: #22c55e;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+    }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body {
+      margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+      padding-top: env(safe-area-inset-top, 16px);
+    }
+    .container { max-width: 480px; margin: 0 auto; }
+    h1 { font-size: 1.4rem; margin: 0 0 4px; color: var(--accent); }
+    .subtitle { font-size: 0.85rem; color: var(--muted); margin-bottom: 16px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 14px; margin-bottom: 14px;
+    }
+    textarea, input[type="file"] {
+      width: 100%; background: #0f172a; color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+      font-size: 1rem; margin-bottom: 10px;
+    }
+    .btn-row { display: flex; gap: 8px; }
+    button {
+      flex: 1; padding: 12px; border: none; border-radius: 8px;
+      font-weight: 600; font-size: 0.95rem; cursor: pointer;
+    }
+    .btn-primary { background: var(--accent); color: #0b1120; }
+    .btn-secondary { background: #1e293b; color: var(--text); border: 1px solid var(--border); }
+    #qr-reader { width: 100%; margin-top: 10px; border-radius: 8px; overflow: hidden; display: none; }
+    #result-box { display: none; white-space: pre-wrap; font-size: 0.92rem; line-height: 1.45; }
+    .verdict { font-weight: 700; font-size: 1.05rem; margin-bottom: 6px; }
+    .verdict.high { color: var(--danger); }
+    .verdict.caution { color: var(--warn); }
+    .verdict.low { color: var(--safe); }
+    #investigatorDrawer {
+      display: none; margin-top: 12px; border-top: 1px solid var(--border); padding-top: 10px;
+    }
+    #investigatorDrawer summary {
+      cursor: pointer; color: var(--accent); font-weight: 600; font-size: 0.9rem;
+    }
+    #investigatorBody {
+      margin: 10px 0 0; padding: 10px; background: #0f172a; border-radius: 8px;
+      overflow-x: auto; font-size: 0.8rem; color: #cbd5e1; white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🛡️ ScamShield-Aegis</h1>
+    <div class="subtitle">Paste a link, upload a screenshot, or scan a QR safely.</div>
+
+    <!-- 1. Paste Text / URL -->
+    <div class="card">
+      <textarea id="scamInput" rows="4" placeholder="Paste suspicious URL, SMS, or email text..."></textarea>
+      <div class="btn-row">
+        <button class="btn-primary" onclick="analyzeText()">Analyze Text / URL</button>
+        <button class="btn-secondary" onclick="toggleQR()">📷 Scan QR</button>
+      </div>
+      <div id="qr-reader"></div>
+    </div>
+
+    <!-- 2. Screenshot Upload -->
+    <div class="card">
+      <label for="fileInput" style="display:block; margin-bottom:8px; font-size:0.9rem; color:var(--muted);">
+        Upload Scam Screenshot (SMS / Email / QR Photo)
+      </label>
+      <input type="file" id="fileInput" accept="image/*" />
+      <button class="btn-secondary" style="width:100%;" onclick="analyzeScreenshot()">Analyze Screenshot</button>
+    </div>
+
+    <!-- 3. Verdict Output -->
+    <div id="result-box" class="card">
+      <div id="verdictHeader" class="verdict"></div>
+      <div id="verdictBody"></div>
+
+      <details id="investigatorDrawer">
+        <summary>🔎 Investigator / Technical Details</summary>
+        <pre id="investigatorBody"></pre>
+      </details>
+    </div>
+  </div>
+
+  <script>
+    let qrScanner = null;
+    let qrActive = false;
+
+    function getLevelClass(riskText) {
+      const lower = (riskText || "").toLowerCase();
+      if (lower.includes("high")) return "high";
+      if (lower.includes("caution")) return "caution";
+      return "low";
+    }
+
+    function showResult(title, body, levelClass = "low", detailsData = null) {
+      const box = document.getElementById("result-box");
+      const header = document.getElementById("verdictHeader");
+      const content = document.getElementById("verdictBody");
+      const drawer = document.getElementById("investigatorDrawer");
+      const invBody = document.getElementById("investigatorBody");
+
+      box.style.display = "block";
+      header.className = "verdict " + levelClass;
+      header.textContent = title;
+      content.textContent = body;
+
+      if (!drawer || !invBody) return;
+
+      if (!detailsData) {
+        drawer.style.display = "none";
+        drawer.open = false;
+        invBody.textContent = "";
+        return;
+      }
+
+      const lines = [];
+      if (detailsData.reasons?.length) lines.push("RED FLAGS:\n- " + detailsData.reasons.join("\n- "));
+      if (detailsData.next_steps?.length) lines.push("NEXT STEPS:\n- " + detailsData.next_steps.join("\n- "));
+      if (detailsData.technical_flags?.length) lines.push("TECHNICAL FLAGS:\n" + detailsData.technical_flags.join(", "));
+      if (detailsData.unicode_issues?.length) lines.push("UNICODE ISSUES:\n- " + detailsData.unicode_issues.join("\n- "));
+      if (detailsData.extracted_urls?.length) lines.push("DEFANGED URLS:\n- " + detailsData.extracted_urls.join("\n- "));
+      if (detailsData.qr_payloads_defanged?.length) lines.push("QR PAYLOADS (DEFANGED):\n- " + detailsData.qr_payloads_defanged.join("\n- "));
+      if (detailsData.extracted_emails?.length || detailsData.extracted_phones?.length) {
+        const contacts = [...(detailsData.extracted_emails || []), ...(detailsData.extracted_phones || [])];
+        lines.push("EXTRACTED CONTACTS:\n- " + contacts.join("\n- "));
+      }
+      if (detailsData.image_sha256) lines.push("IMAGE SHA-256:\n" + detailsData.image_sha256);
+      if (detailsData.ai_source) lines.push("ENGINE / SOURCE:\n" + detailsData.ai_source);
+      if (detailsData.url_results?.length) lines.push("LIVE THREAT INTEL:\n" + JSON.stringify(detailsData.url_results, null, 2));
+
+      invBody.textContent = lines.join("\n\n");
+      drawer.style.display = lines.length ? "block" : "none";
+    }
+
+    async function fetchWithTimeout(url, options, timeoutMs = 45000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, { ...options, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    async function parseResponse(res) {
+      const raw = await res.text();
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return { detail: raw || `HTTP ${res.status}` };
+      }
+    }
+
+    async function analyzeText() {
+      const text = document.getElementById("scamInput").value.trim();
+      if (!text) return showResult("Empty Input", "Paste a URL or message first.", "caution");
+      showResult("Scanning...", "Running passive threat intel & AI triage...", "low");
+
+      try {
+        const res = await fetchWithTimeout("/api/scan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content: text, enable_live: true, use_ai: true })
+        });
+        const data = await parseResponse(res);
+        if (!res.ok) {
+          return showResult(
+            res.status === 429 ? "Hourly Limit Reached" : `Server Error (${res.status})`,
+            data.detail || "Scan could not be completed.",
+            "high"
+          );
+        }
+        showResult(
+          `Verdict: ${data.risk_level || "Analyzed"}`,
+          data.summary || "Scan complete.",
+          getLevelClass(data.risk_level),
+          data
+        );
+      } catch (err) {
+        const msg = err.name === "AbortError"
+          ? "Request timed out after 45 seconds. Check your PowerShell terminal for slow AI/live feed lookups."
+          : "Could not reach relay_server.py: " + err.message;
+        showResult("Scan Failed", msg, "high");
+      }
+    }
+
+    async function analyzeScreenshot() {
+      const file = document.getElementById("fileInput").files[0];
+      if (!file) return showResult("No Image", "Select a screenshot first.", "caution");
+      showResult("Uploading...", "Extracting URLs/text and analyzing screenshot...", "low");
+
+      const formData = new FormData();
+      formData.append("file", file);
+
+      try {
+        const res = await fetchWithTimeout("/api/scan-image", { method: "POST", body: formData }, 60000);
+        const data = await parseResponse(res);
+        if (!res.ok) {
+          return showResult(
+            res.status === 429 ? "Hourly Limit Reached" : `Server Error (${res.status})`,
+            data.detail || "Screenshot scan could not be completed.",
+            "high"
+          );
+        }
+        showResult(
+          `Screenshot Verdict: ${data.risk_level || "Analyzed"}`,
+          data.summary || "Screenshot scan complete.",
+          getLevelClass(data.risk_level),
+          data
+        );
+      } catch (err) {
+        const msg = err.name === "AbortError"
+          ? "Screenshot scan timed out after 60 seconds. Check your PowerShell terminal."
+          : "Could not analyze image: " + err.message;
+        showResult("Upload Error", msg, "high");
+      }
+    }
+
+    async function toggleQR() {
+      const readerEl = document.getElementById("qr-reader");
+      if (qrActive && qrScanner) {
+        await qrScanner.stop();
+        await qrScanner.clear();
+        readerEl.style.display = "none";
+        qrActive = false;
+        return;
+      }
+
+      if (typeof Html5Qrcode === "undefined") {
+        return showResult(
+          "QR Library Not Loaded",
+          "html5-qrcode failed to load from unpkg.com. Check your connection/DNS filter or save the script locally in pwa/.",
+          "high"
+        );
+      }
+
+      readerEl.style.display = "block";
+      const config = { fps: 10, qrbox: { width: 220, height: 220 } };
+      let qrHandling = false;
+      const onScanSuccess = async (decodedText) => {
+        if (qrHandling) return;
+        qrHandling = true;
+        try {
+          await qrScanner.stop();
+          await qrScanner.clear();
+        } catch (_) {}
+        readerEl.style.display = "none";
+        qrActive = false;
+        document.getElementById("scamInput").value = decodedText;
+        analyzeText();
+      };
+
+      try {
+        qrScanner = new Html5Qrcode("qr-reader");
+        await qrScanner.start({ facingMode: "environment" }, config, onScanSuccess);
+        qrActive = true;
+      } catch (rearErr) {
+        try {
+          const cameras = await Html5Qrcode.getCameras();
+          if (!cameras || cameras.length === 0) throw new Error("No camera found by the browser.");
+          readerEl.innerHTML = "";
+          qrScanner = new Html5Qrcode("qr-reader");
+          await qrScanner.start(cameras[0].id, config, onScanSuccess);
+          qrActive = true;
+        } catch (err) {
+          readerEl.style.display = "none";
+          const detail = err?.message || String(err);
+          const msg = !window.isSecureContext
+            ? "Live camera requires HTTPS on mobile browsers. You can still upload a QR photo below."
+            : `Could not start camera: ${detail}`;
+          showResult("Camera Error", msg, "high");
+        }
+      }
+    }
+  </script>
+</body>
+</html>
