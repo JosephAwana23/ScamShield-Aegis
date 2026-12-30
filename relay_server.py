@@ -22,6 +22,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
+from urllib.parse import urlparse
+
 
 from fastapi import FastAPI, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
@@ -59,9 +61,27 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def _enforce_limits(request: Request, app_token: Optional[str]) -> None:
-    if RELAY_APP_TOKEN and (app_token or "").strip() != RELAY_APP_TOKEN:
-        raise HTTPException(status_code=401, detail="Unauthorized client.")
+def _enforce_limits(
+    request: Request,
+    app_token: Optional[str],
+    *,
+    require_token: bool = True,
+) -> None:
+    if require_token:
+        if RELAY_APP_TOKEN and (app_token or "").strip() != RELAY_APP_TOKEN:
+            raise HTTPException(status_code=401, detail="Unauthorized client.")
+    else:
+        # Block cross-site abuse while allowing your own PWA domain & localhost
+        origin = request.headers.get("origin", "").strip()
+        if origin:
+            origin_host = (urlparse(origin).netloc or "").lower()
+            allowed_hosts = {
+                (request.headers.get("host") or "").strip().lower(),
+                (request.headers.get("x-forwarded-host") or "").split(",")[0].strip().lower(),
+            }
+            allowed_hosts.discard("")
+            if origin_host and allowed_hosts and origin_host not in allowed_hosts:
+                raise HTTPException(status_code=403, detail="Cross-origin requests are not allowed.")
 
     ip = _client_ip(request)
     now = time.time()
@@ -243,14 +263,7 @@ def assist_scan(
     }
 
 
-@app.post("/v1/scan-image")
-def assist_image_scan(
-    payload: ImageScanRequest,
-    request: Request,
-    x_scamshield_token: Optional[str] = Header(default=None),
-) -> Dict[str, Any]:
-    _enforce_limits(request, x_scamshield_token)
-
+def _run_image_scan(payload: ImageScanRequest) -> Dict[str, Any]:
     try:
         raw_bytes = base64.b64decode(payload.image_b64, validate=True)
     except Exception:
@@ -266,7 +279,6 @@ def assist_image_scan(
     ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif", "image/bmp": ".bmp"}.get(mime, ".png")
     provider = "auto" if payload.use_ai else "none"
 
-    # Scan in a short-lived temp folder so user screenshots are never retained on disk
     with tempfile.TemporaryDirectory() as tmp:
         img_path = Path(tmp) / f"upload{ext}"
         img_path.write_bytes(raw_bytes)
@@ -335,13 +347,49 @@ def assist_image_scan(
     }
 
 
+@app.post("/v1/scan-image")
+def assist_image_scan(
+    payload: ImageScanRequest,
+    request: Request,
+    x_scamshield_token: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    _enforce_limits(request, x_scamshield_token, require_token=True)
+    return _run_image_scan(payload)
+
+
+@app.post("/api/scan-image")
+async def pwa_image_scan(
+    request: Request,
+    file: UploadFile = File(...),
+    x_scamshield_token: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    _enforce_limits(request, x_scamshield_token, require_token=False)
+    raw_bytes = await file.read()
+    if not raw_bytes or len(raw_bytes) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Image must be under 5 MB.")
+
+    img_payload = ImageScanRequest(
+        filename=file.filename or "screenshot.png",
+        image_b64=base64.b64encode(raw_bytes).decode("ascii"),
+        enable_live=True,
+        use_ai=True,
+    )
+    result = _run_image_scan(img_payload)
+
+    return {
+        **result,
+        "risk_level": f"{result['verdict']} ({result['score']}/100 - {result['verdict_label']})",
+        "summary": result["ai_summary"],
+    }
+
 @app.post("/api/scan")
 def pwa_text_scan(
     payload: PWAScanRequest,
     request: Request,
     x_scamshield_token: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    _enforce_limits(request, x_scamshield_token)
+    _enforce_limits(request, x_scamshield_token, require_token=False)
+
 
     safe_text, _ = redact_pii(payload.content)
     res = analyze_message(safe_text, enable_live_urls=payload.enable_live)
@@ -395,27 +443,3 @@ def pwa_text_scan(
     }
 
 
-@app.post("/api/scan-image")
-async def pwa_image_scan(
-    request: Request,
-    file: UploadFile = File(...),
-    x_scamshield_token: Optional[str] = Header(default=None),
-) -> Dict[str, Any]:
-    raw_bytes = await file.read()
-    if not raw_bytes or len(raw_bytes) > MAX_IMAGE_BYTES:
-        raise HTTPException(status_code=413, detail="Image must be under 5 MB.")
-
-    # Reuse your existing /v1/scan-image pipeline (media_scanner + prompt-injection + AI)
-    img_payload = ImageScanRequest(
-        filename=file.filename or "screenshot.png",
-        image_b64=base64.b64encode(raw_bytes).decode("ascii"),
-        enable_live=True,
-        use_ai=True,
-    )
-    result = assist_image_scan(img_payload, request, x_scamshield_token)
-
-    return {
-        **result,
-        "risk_level": f"{result['verdict']} ({result['score']}/100 - {result['verdict_label']})",
-        "summary": result["ai_summary"],
-    }
