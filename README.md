@@ -91,3 +91,8 @@ pip install -r requirements-server.txt
 python -m uvicorn relay_server:app --reload
 ```
 Open `[http://127.0.0.1:8000](http://127.0.0.1:8000)` in your browser. *(Note: live camera QR scanning on mobile devices requires HTTPS, such as your hosted Render relay, Tailscale Funnel, or Cloudflare Tunnel.)*
+
+### Power Users: Sideload Native iOS App (`.ipa`)
+An unsigned native iOS build (`ScamShield-Aegis-v1.4.0-ios-unsigned.ipa`) is attached to the **[Latest Release](https://github.com/JosephAwana23/ScamShield-Aegis/releases/latest)** along with its `.sha256` checksum.
+* **Install with:** **AltStore**, **SideStore**, or **Sideloadly** using any free Apple ID (iOS requires refreshing free-account sideloads every 7 days).
+* **Status:** Verified on Apple's Xcode iOS Simulator via automated CI; hardware camera/photo testing on physical iPhones is community-tested. Everyday iPhone users should use the zero-setup Safari Web App above.
