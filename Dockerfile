@@ -1,5 +1,4 @@
 FROM python:3.12-slim
-COPY pwa/ ./pwa/
 
 WORKDIR /app
 
@@ -11,8 +10,7 @@ COPY requirements-server.txt .
 RUN pip install --no-cache-dir -r requirements-server.txt
 
 COPY ai_explainer.py evidence_log.py media_scanner.py relay_server.py scam_analyzer.py url_scanner.py ./
-
-
+COPY pwa/ ./pwa/
 
 ENV PORT=8080
 EXPOSE 8080
