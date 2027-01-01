@@ -1,0 +1,102 @@
+name: Build Unsigned iOS IPA
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: "Version label for manual test build (e.g. v1.4.0-test)"
+        required: false
+        default: "dev"
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          cache: true
+
+      - name: Install Flet CLI & verify CocoaPods
+        run: |
+          python -m pip install --upgrade pip
+          pip install "flet>=1.0.0"
+          pod --version
+
+      - name: Resolve version tag
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            VERSION="${{ github.event.release.tag_name }}"
+          else
+            VERSION="${{ inputs.version_tag || 'dev' }}"
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build unsigned iOS app bundle with Flet
+        env:
+          RELAY_APP_TOKEN: ${{ secrets.RELAY_APP_TOKEN }}
+        run: |
+          set +e
+          flet build ipa -v --flutter-build-args=--no-codesign
+          BUILD_EXIT=$?
+          set -e
+          echo "flet build exit code: ${BUILD_EXIT}"
+
+      - name: Package unsigned .ipa and generate SHA-256 checksum
+        run: |
+          mkdir -p dist
+          IPA_NAME="ScamShield-Aegis-${VERSION}-ios-unsigned.ipa"
+
+          EXISTING_IPA=$(find build -name "*.ipa" 2>/dev/null | head -n 1 || true)
+          if [ -n "$EXISTING_IPA" ]; then
+            cp "$EXISTING_IPA" "dist/${IPA_NAME}"
+          else
+            APP_PATH=$(find build -name "Runner.app" -type d 2>/dev/null | head -n 1 || true)
+            if [ -z "$APP_PATH" ]; then
+              echo "::error::Build failed — neither an .ipa nor Runner.app was found under build/."
+              exit 1
+            fi
+            echo "Packaging unsigned bundle: ${APP_PATH}"
+            mkdir -p dist/Payload
+            cp -R "$APP_PATH" dist/Payload/
+            (cd dist && zip -qr "${IPA_NAME}" Payload)
+            rm -rf dist/Payload
+          fi
+
+          (cd dist && shasum -a 256 "${IPA_NAME}" > "${IPA_NAME}.sha256")
+          ls -lh dist/
+          cat "dist/${IPA_NAME}.sha256"
+
+      - name: Upload IPA & SHA-256 as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScamShield-Aegis-${{ env.VERSION }}-ios-unsigned
+          path: |
+            dist/*.ipa
+            dist/*.sha256
+          retention-days: 14
+
+      - name: Attach IPA & SHA-256 to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ env.VERSION }}" \
+            "dist/ScamShield-Aegis-${{ env.VERSION }}-ios-unsigned.ipa" \
+            "dist/ScamShield-Aegis-${{ env.VERSION }}-ios-unsigned.ipa.sha256" \
+            --clobber
