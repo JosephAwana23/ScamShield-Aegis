@@ -6,6 +6,8 @@ scamshield_report_*.md
 
 # Local build-only relay token (never commit to GitHub)
 relay_token_local.py
+_build_config.py
+
 
 # Python & virtual environments
 __pycache__/
