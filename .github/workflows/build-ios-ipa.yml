@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: "Version label for manual test build (e.g. v1.4.0-test)"
+        description: "Version label for manual test build (e.g. v1.4.1)"
         required: false
         default: "dev"
 
@@ -49,9 +49,18 @@ jobs:
           fi
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
 
-      - name: Build unsigned iOS app bundle with Flet
+      - name: Generate build-time relay_token_local.py
         env:
           RELAY_APP_TOKEN: ${{ secrets.RELAY_APP_TOKEN }}
+        run: |
+          if [ -z "$RELAY_APP_TOKEN" ]; then
+            echo "::warning::RELAY_APP_TOKEN secret is not set; iOS build will fall back to offline mode."
+          else
+            echo "RELAY_APP_TOKEN secret detected; generating relay_token_local.py"
+          fi
+          python3 -c 'import os; token = os.environ.get("RELAY_APP_TOKEN", "").strip(); open("relay_token_local.py", "w", encoding="utf-8").write(f"RELAY_TOKEN = {token!r}\n")'
+
+      - name: Build unsigned iOS app bundle with Flet
         run: |
           set +e
           flet build ipa -v --flutter-build-args=--no-codesign
@@ -143,9 +152,13 @@ jobs:
           fi
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
 
-      - name: Build iOS Simulator app with Flet
+      - name: Generate build-time relay_token_local.py
         env:
           RELAY_APP_TOKEN: ${{ secrets.RELAY_APP_TOKEN }}
+        run: |
+          python3 -c 'import os; token = os.environ.get("RELAY_APP_TOKEN", "").strip(); open("relay_token_local.py", "w", encoding="utf-8").write(f"RELAY_TOKEN = {token!r}\n")'
+
+      - name: Build iOS Simulator app with Flet
         run: |
           flet build ios-simulator -v
 
@@ -185,12 +198,10 @@ jobs:
           xcrun simctl install "$SIM_UDID" "$SIM_APP"
           xcrun simctl launch "$SIM_UDID" "$BUNDLE_ID"
 
-          # Wait for Flutter + embedded Python runtime to finish rendering the home screen
           sleep 20
 
           xcrun simctl io "$SIM_UDID" screenshot "dist/ios-simulator-launch.png"
 
-          # Collect any crash report if the app crashed during startup
           ls -la ~/Library/Logs/DiagnosticReports/ 2>/dev/null || true
           find ~/Library/Logs/DiagnosticReports -maxdepth 1 -name "*ScamShield*" -o -name "*scamshield*" 2>/dev/null | while read -r log; do
             cp "$log" dist/
