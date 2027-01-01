@@ -24,7 +24,8 @@ copyright = "Copyright (c) 2026 Joseph Awana"
 "android.permission.CAMERA" = true
 
 [tool.flet.ios.info]
-NSCameraUsageDescription = "ScamShield uses your camera only to safely scan suspicious QR codes or printed notices without opening links."
+NSCameraUsageDescription = "ScamShield-Aegis uses the camera only to safely scan suspicious QR codes or printed notices without opening links."
+NSPhotoLibraryUsageDescription = "ScamShield-Aegis reads selected screenshots to scan for phishing links, QR codes, and scam text."
 
 [tool.flet.app]
 path = "."
@@ -39,6 +40,8 @@ exclude = [
     "relay_server.py",
     "Dockerfile",
     "requirements-server.txt",
+    "pwa",
+    ".github",
     "build",
     "dist",
     ".git",
@@ -46,4 +49,5 @@ exclude = [
     ".venv",
     "venv",
     "*.apk",
+    "*.ipa",
 ]
