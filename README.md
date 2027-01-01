@@ -1,6 +1,6 @@
 # ScamShield-Aegis
 
-**Everyday scam, phishing, and QR-code ("quishing") defense for Android and desktop—built with privacy-first threat intelligence, OWASP LLM01 prompt-injection protection, and tamper-evident SHA-256 forensic logging.**
+**Everyday scam, phishing, and QR-code ("quishing") defense for iOS, Android, and desktop—built with privacy-first threat intelligence, OWASP LLM01 prompt-injection protection, and tamper-evident SHA-256 forensic logging.**
 
 ScamShield-Aegis lets anyone inspect suspicious texts, emails, links, screenshots, and real-world QR codes **without ever opening a malicious link**.
 
@@ -13,9 +13,24 @@ ScamShield-Aegis lets anyone inspect suspicious texts, emails, links, screenshot
 3. Open the APK on your Android phone to install (allow **Install unknown apps** if prompted; if Play Protect warns about an unrecognized GitHub build, tap **More details → Install anyway**).
 4. Open **ScamShield**—**Cloud Shield** is active automatically with zero API key setup required.
 
+---
+
+## Use on iPhone / iPad (iOS Web App — Zero Setup)
+
+iPhone and iPad users can install **ScamShield-Aegis** directly from Safari with no App Store account, no sideloading, and no 7-day re-signing required:
+
+1. Open **[scamshield-aegis-relay.onrender.com](https://scamshield-aegis-relay.onrender.com)** in **Safari** on your iPhone or iPad.
+2. Tap the **Share** button (the square with an up arrow at the bottom of Safari).
+3. Scroll down and tap **Add to Home Screen**, then tap **Add**.
+4. Launch **ScamShield** from your Home Screen like a native app—paste suspicious texts or URLs, upload scam screenshots, or tap **📷 Scan QR** to inspect physical QR codes safely over HTTPS without ever opening the link.
+
+> **For investigators & Blue Teamers:** Every scan displays a calm, plain-English verdict for everyday users first, with an expandable **🔎 Investigator / Technical Details** drawer underneath containing red flags, technical tags, defanged URLs, image SHA-256 hashes, and raw VirusTotal / AbuseIPDB / TLS / redirect telemetry.
+
+
 > **First-scan note:** The free Cloud Shield relay sleeps during idle periods, so the very first scan may take ~30–50 seconds to wake up. Subsequent scans finish in seconds, and built-in offline protection works immediately even without internet access.
 
 ---
+
 
 ## Key Capabilities
 
@@ -53,6 +68,7 @@ ScamShield-Aegis lets anyone inspect suspicious texts, emails, links, screenshot
 | `url_scanner.py` | Defanging, redirect tracing, TLS/RDAP checks, and live VirusTotal / GSB / URLhaus / AbuseIPDB enrichment |
 | `media_scanner.py` | OpenCV QR decoding + Gemini Vision OCR pipeline with SHA-256 image hashing |
 | `ai_explainer.py` | On-device PII redaction, OWASP LLM01 Stage 1 blocker, safety guardrails, and Gemini/Ollama REST client |
+| `pwa/` | Dark-mode mobile PWA frontend (`index.html`, `manifest.json`, app icon) for iOS Safari "Add to Home Screen", live QR scanning, screenshot uploads, and investigator telemetry |
 | `relay_server.py` | FastAPI privacy relay server (`Dockerfile` + `requirements-server.txt` included for Render/Docker deploy) |
 | `relay_client.py` | Pure-stdlib HTTPS relay client with automatic offline fallback |
 | `evidence_log.py` | Hash-chained SHA-256 forensic logger (`scan_evidence.jsonl`) |
@@ -64,6 +80,14 @@ ScamShield-Aegis lets anyone inspect suspicious texts, emails, links, screenshot
 
 ### 1. Clone & Run Desktop CLI / GUI
 ```powershell
-git clone [https://github.com/JosephAwana23/ScamShield-Aegis.git](https://github.com/JosephAwana23/ScamShield-Aegis.git)
+git clone https://github.com/JosephAwana23/ScamShield-Aegis.git
 cd ScamShield-Aegis
-python cli.py "USPS: Your package is on hold. Confirm at [http://usps-redeliver-now.xyz](http://usps-redeliver-now.xyz)"
+python cli.py "USPS: Your package is on hold. Confirm at http://usps-redeliver-now.xyz"
+```
+
+### 2. Run the Web App (PWA) Locally
+```powershell
+pip install -r requirements-server.txt
+python -m uvicorn relay_server:app --reload
+```
+Open `[http://127.0.0.1:8000](http://127.0.0.1:8000)` in your browser. *(Note: live camera QR scanning on mobile devices requires HTTPS, such as your hosted Render relay, Tailscale Funnel, or Cloudflare Tunnel.)*
