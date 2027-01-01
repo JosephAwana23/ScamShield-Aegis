@@ -108,3 +108,101 @@ jobs:
             "dist/ScamShield-Aegis-${{ env.VERSION }}-ios-unsigned.ipa" \
             "dist/ScamShield-Aegis-${{ env.VERSION }}-ios-unsigned.ipa.sha256" \
             --clobber
+
+  test-ios-simulator:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        env:
+          GIT_DEFAULT_HASH: sha256
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          cache: true
+
+      - name: Install Flet CLI
+        run: |
+          python -m pip install --upgrade pip
+          pip install "flet>=1.0.0"
+
+      - name: Resolve version tag
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            VERSION="${{ github.event.release.tag_name }}"
+          else
+            VERSION="${{ inputs.version_tag || 'dev' }}"
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build iOS Simulator app with Flet
+        env:
+          RELAY_APP_TOKEN: ${{ secrets.RELAY_APP_TOKEN }}
+        run: |
+          flet build ios-simulator -v
+
+      - name: Boot virtual iPhone, launch app, and capture screenshot
+        run: |
+          mkdir -p dist
+
+          SIM_APP=$(find build -name "*.app" -type d 2>/dev/null | head -n 1 || true)
+          if [ -z "$SIM_APP" ]; then
+            echo "::error::No iOS Simulator .app bundle found under build/."
+            exit 1
+          fi
+          echo "Found simulator app: ${SIM_APP}"
+
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${SIM_APP}/Info.plist")
+          echo "Detected Bundle ID: ${BUNDLE_ID}"
+
+          SIM_UDID=$(python3 -c '
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))
+          candidates = []
+          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      candidates.append((runtime, d["name"], d["udid"]))
+          if not candidates:
+              sys.exit("No available iPhone simulator found.")
+          print(candidates[0][2])
+          ')
+          echo "Booting iPhone Simulator UDID: ${SIM_UDID}"
+
+          xcrun simctl boot "$SIM_UDID"
+          xcrun simctl bootstatus "$SIM_UDID" -b
+
+          xcrun simctl install "$SIM_UDID" "$SIM_APP"
+          xcrun simctl launch "$SIM_UDID" "$BUNDLE_ID"
+
+          # Wait for Flutter + embedded Python runtime to finish rendering the home screen
+          sleep 20
+
+          xcrun simctl io "$SIM_UDID" screenshot "dist/ios-simulator-launch.png"
+
+          # Collect any crash report if the app crashed during startup
+          ls -la ~/Library/Logs/DiagnosticReports/ 2>/dev/null || true
+          find ~/Library/Logs/DiagnosticReports -maxdepth 1 -name "*ScamShield*" -o -name "*scamshield*" 2>/dev/null | while read -r log; do
+            cp "$log" dist/
+          done
+
+          xcrun simctl shutdown "$SIM_UDID" || true
+          ls -lh dist/
+
+      - name: Upload iPhone Simulator screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ScamShield-Aegis-${{ env.VERSION }}-ios-simulator-screenshot
+          path: dist/*
+          retention-days: 14
