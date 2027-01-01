@@ -64,19 +64,25 @@ jobs:
           mkdir -p dist
           IPA_NAME="ScamShield-Aegis-${VERSION}-ios-unsigned.ipa"
 
+          echo "Inspecting build/ output:"
+          find build -maxdepth 4 2>/dev/null || true
+
           EXISTING_IPA=$(find build -name "*.ipa" 2>/dev/null | head -n 1 || true)
           if [ -n "$EXISTING_IPA" ]; then
             cp "$EXISTING_IPA" "dist/${IPA_NAME}"
           else
-            APP_PATH=$(find build -name "Runner.app" -type d 2>/dev/null | head -n 1 || true)
+            APP_PATH=$(find build -path "*/Products/Applications/*.app" -type d 2>/dev/null | head -n 1 || true)
             if [ -z "$APP_PATH" ]; then
-              echo "::error::Build failed — neither an .ipa nor Runner.app was found under build/."
+              APP_PATH=$(find build -name "*.app" -type d 2>/dev/null | head -n 1 || true)
+            fi
+            if [ -z "$APP_PATH" ]; then
+              echo "::error::Build failed — neither an .ipa nor an .app bundle was found under build/."
               exit 1
             fi
             echo "Packaging unsigned bundle: ${APP_PATH}"
             mkdir -p dist/Payload
-            cp -R "$APP_PATH" dist/Payload/
-            (cd dist && zip -qr "${IPA_NAME}" Payload)
+            cp -a "$APP_PATH" dist/Payload/
+            (cd dist && zip -qry "${IPA_NAME}" Payload)
             rm -rf dist/Payload
           fi
 
